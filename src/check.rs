@@ -248,17 +248,37 @@ impl Checker<'_> {
         // Code that names what only a Compose file or a script uses, runs it.
         let is_run_by_code = !is_program && mentions.is_in_code;
         let is_given = mentions.assigned.is_some() || is_run_by_code;
+        let is_set = !variable.sets.is_empty();
+        let is_everywhere = is_set
+            || is_given
+            || variable
+                .definitions
+                .iter()
+                .any(|defined| matches!(defined.origin, Origin::Compose | Origin::Workflow));
+        // Files, and not every place in them: there can be many.
+        let files: BTreeSet<&str> = variable
+            .definitions
+            .iter()
+            .filter(|defined| defined.audience != Audience::Private)
+            .map(|defined| defined.place.path.as_str())
+            .chain(variable.commented.iter().map(|place| place.path.as_str()))
+            .collect();
+        let reached: BTreeSet<&str> = uses
+            .iter()
+            .map(|found| found.place.path.as_str())
+            .collect::<BTreeSet<&str>>()
+            .into_iter()
+            .filter(|path| {
+                let mut files = files.iter();
+                is_everywhere || files.any(|file| self.project.reaches(file, path))
+            })
+            .collect();
         let is_there = |found: &Use| {
-            let is_set = !variable.sets.is_empty();
             if found.is_apart {
-                return is_set;
+                is_set
+            } else {
+                reached.contains(found.place.path.as_str())
             }
-            let mut files = variable.definitions.iter();
-            let mut commented = variable.commented.iter();
-            is_set
-                || is_given
-                || files.any(|defined| self.counts(defined, found))
-                || commented.any(|place| self.project.reaches(&place.path, &found.place.path))
         };
         let places = |uses: &[&Use]| uses.iter().map(|found| found.place.clone()).collect();
         let (there, away): (Vec<&Use>, Vec<&Use>) =
@@ -293,10 +313,16 @@ impl Checker<'_> {
         }
         // For each example file, the uses that it should have covered.
         let mut missing: BTreeMap<&str, Vec<&Use>> = BTreeMap::new();
+        let mut examples: HashMap<&str, Option<&str>> = HashMap::new();
         for found in &there {
-            if matches!(found.by, By::Program | By::Compose)
-                && let Some(example) = self.missing_from(variable, &found.place.path)
-            {
+            if !matches!(found.by, By::Program | By::Compose) {
+                continue;
+            }
+            let path = found.place.path.as_str();
+            let example = examples
+                .entry(path)
+                .or_insert_with(|| self.missing_from(variable, path));
+            if let Some(example) = example {
                 missing.entry(example).or_default().push(found);
             }
         }
@@ -317,17 +343,6 @@ impl Checker<'_> {
             });
         }
         findings
-    }
-
-    /// Whether a definition is there for a use, on every machine.
-    fn counts(&self, defined: &Defined, found: &Use) -> bool {
-        match defined.origin {
-            Origin::Compose | Origin::Workflow => true,
-            Origin::EnvFile | Origin::Example => {
-                defined.audience != Audience::Private
-                    && self.project.reaches(&defined.place.path, &found.place.path)
-            }
-        }
     }
 
     /// The example file that should have the variable that `path` uses, when

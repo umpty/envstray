@@ -130,11 +130,8 @@ fn lookup_need(tokens: &Tokens<'_>, end: usize) -> Need {
         end
     };
     let at = if tokens.text(at) == "if" { at + 1 } else { at };
-    if tokens.text(at) == "!" && tokens.stops_after(at) {
-        Need::Required
-    } else {
-        Need::Optional
-    }
+    let stop = (tokens.text(at) == "!").then(|| tokens.stop_after(at));
+    stop.flatten().unwrap_or(Need::Optional)
 }
 
 /// Reads a struct tag such as `env:"NAME,required" envDefault:"1"`.

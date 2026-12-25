@@ -35,11 +35,23 @@ fn repeated_openings_take_linear_time() {
                 "def a(b):",
                 "'\\",
                 "os.environ[",
+                "f(os.environ['A']),",
+                "if a:\n",
             ],
         ),
         (
             "a.rb",
-            &["<<A ", "%w(", "\"#{", "<<A\n", "=begin", "ENV[", "/a"],
+            &[
+                "<<A ",
+                "%w(",
+                "\"#{",
+                "<<A\n",
+                "=begin",
+                "ENV[",
+                "/a",
+                "ENV['A'] || ",
+                "raise e if ENV['A']\n",
+            ],
         ),
         (
             "a.php",
@@ -71,6 +83,10 @@ fn repeated_openings_take_linear_time() {
                 "A=-----BEGIN \n",
                 "$",
                 "#A=",
+                "A={\n",
+                "A={}\n",
+                "A=$(\n",
+                "what\nA=\n",
             ],
         ),
         (
@@ -93,6 +109,21 @@ fn repeated_openings_take_linear_time() {
             assert!(time < PATIENCE, "{path} {opening:?} {time:?}");
         }
     }
+}
+
+#[test]
+fn many_places_of_one_name_take_linear_time() {
+    const COUNT: usize = 60_000;
+    let start = Instant::now();
+    let tree = Tree::new(&[
+        ("a.js", &"f(process.env.API_KEY)\n".repeat(COUNT)),
+        (".env", &"API_KEY=1\n".repeat(COUNT)),
+        ("b/.env.example", &"# API_KEY=1\n".repeat(COUNT)),
+        ("c.conf", &"API_KEY API_KEY ".repeat(COUNT)),
+        ("d.conf", &"API_KEY=$API_KEY\n".repeat(COUNT)),
+    ]);
+    assert_eq!(tree.run(&["check", "--quiet"]).code, Some(0));
+    assert!(start.elapsed() < PATIENCE, "{:?}", start.elapsed());
 }
 
 #[test]

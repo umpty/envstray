@@ -15,6 +15,9 @@ pub(super) fn read(tokens: &Tokens<'_>, facts: &mut Facts) {
             "env" | "config" => settings(tokens, index, names.has_library, facts),
             _ => {}
         }
+        if word.starts_with(|first: char| first.is_ascii_uppercase()) {
+            made(tokens, index, facts);
+        }
         let is_member = index > 1 && tokens.text(index - 1) == ".";
         if is_member && !names.modules.contains(&tokens.text(index - 2)) {
             continue;
@@ -223,6 +226,25 @@ fn settings(tokens: &Tokens<'_>, index: usize, has_library: bool, facts: &mut Fa
         tokens.need(index, close + 1)
     };
     tokens.add_read(facts, name, open, need);
+}
+
+/// `Settings(key=1)` and `Settings(**values)`, which may be a class for settings.
+fn made(tokens: &Tokens<'_>, index: usize, facts: &mut Facts) {
+    let is_defined_here = index > 0 && tokens.text(index - 1) == "class";
+    if tokens.text(index + 1) != "(" || is_defined_here {
+        return;
+    }
+    for (from, _) in tokens.arguments(index + 1) {
+        let field = if tokens.are(from, &["*", "*"]) {
+            "*"
+        } else if tokens.text(from + 1) == "=" {
+            tokens.text(from)
+        } else {
+            continue;
+        };
+        let class = tokens.text(index).to_owned();
+        facts.given.push((class, field.to_owned()));
+    }
 }
 
 /// The fields of a class, which pydantic reads from variables when the class

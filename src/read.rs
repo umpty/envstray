@@ -109,6 +109,8 @@ pub struct Facts {
     pub(crate) helpers: Vec<Helper>,
     pub(crate) calls: Vec<Call>,
     pub(crate) classes: Vec<Class>,
+    /// Classes that are made with a value for a field, or `*` for any field.
+    pub(crate) given: Vec<(String, String)>,
     /// What a schema for the whole environment says about a name.
     pub(crate) declared: Vec<(String, Need)>,
 }

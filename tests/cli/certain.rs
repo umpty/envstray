@@ -88,6 +88,42 @@ const READS: &[(&str, &str, bool)] = &[
         "package a\nfunc a() { if on { v := os.Getenv(\"KEY\")\nif v == \"\" { log.Fatal(\"no key\") } } }",
         false,
     ),
+    (
+        "a.ts",
+        "function need(name) { const value = process.env[name]; if (!value) { throw new Error(name) } return value }\nconst a = { b: on || 1, c: need('KEY') }",
+        true,
+    ),
+    (
+        "a.ts",
+        "function need(name) { const value = process.env[name]; if (!value) { throw new Error(name) } return value }\nconst a = on || b(1, need('KEY'))",
+        false,
+    ),
+    (
+        "a.ts",
+        "const isOn = Boolean(process.env.KEY)\nconst key = process.env.KEY\nif (!key) { throw new Error('no key') }",
+        false,
+    ),
+    ("a.rb", "raise forbidden_error if ENV['KEY'].blank?", false),
+    (
+        "a.py",
+        "import os\nKEY = os.getenv('KEY')\nif not KEY:\n    if on:\n        KEY = 1\n    else:\n        raise ValueError('no key')",
+        false,
+    ),
+    (
+        "a.py",
+        "class S(BaseSettings):\n    key: str\ns = S(key=1)",
+        false,
+    ),
+    (
+        "a.py",
+        "class S(BaseSettings):\n    key: str\ns = S(**values)",
+        false,
+    ),
+    (
+        "a.py",
+        "class S(BaseSettings):\n    key: str\ns = S(other=1)",
+        true,
+    ),
     ("a.go", "package a\nvar a = os.Getenv(\"KEY\")", false),
     ("a.rs", "fn a() { env::var(\"KEY\").unwrap(); }", true),
     (

@@ -7,6 +7,27 @@ A use counts as one of two kinds:
 - **Needed**: the code takes the value as it is, or stops without it. `check` reports it when nothing defines it.
 - **With a fallback**: the code has a default or tests whether the variable is there. `check` counts it, and reports it with `--optional`. One test in a file covers every use of that variable in the same file.
 
+## When a finding is certain
+
+Only what is certain makes `check` exit with 1. A missing variable is certain when the program stops without it:
+
+- Reading it fails: `os.environ["KEY"]`, `ENV.fetch("KEY")`, `env::var("KEY").unwrap()`, `env("KEY")` of django-environ, `config("KEY")` of decouple, `getOrThrow("KEY")`, a field without a default in a class of pydantic or in a schema that the environment is checked against.
+- The code stops: `if (!process.env.KEY) throw ...`, `raise "no key" unless ENV["KEY"]`, also inside a function of the project that is called with the name.
+- A Compose file has `${KEY:?message}`.
+
+It is only possible when one of these holds:
+
+- The code takes the value as it is: `connect(process.env.KEY)`. Whether it can do without is decided further on.
+- The place is in a branch, in a `try`, or behind `||` and the like, so it does not always run.
+- Other code of the program tests whether the variable is there, or was given a value for the field.
+- The error says that a feature is disabled, unavailable or forbidden.
+- The name says that the variable is a choice, such as `SKIP_TESTS` and `CONFIRM`.
+- Only a script, a task or a workflow uses it. Who runs it gives the variable.
+
+A duplicate is certain when the two values differ, in a file that everybody has. That nothing uses a variable is never certain.
+
+## What counts as a use
+
 Comments and the text inside strings never count as a use. Code in tests and examples (`tests/`, `e2e/`, `examples/`, `docs/`, `*.test.ts`, `*_test.go`, `#[cfg(test)]` and the like) shows that a variable is used, but does not make it needed.
 
 ## JavaScript and TypeScript
@@ -667,7 +688,7 @@ services:
 
 ## CI workflows
 
-Files in `.github/workflows`, `.gitea/workflows` and `.forgejo/workflows`, `action.yml`, `.gitlab-ci.yml` and the files in `.gitlab/ci`. The keys of every `env`, and of `variables` in GitLab, are definitions. Every `run` is read as a shell script. What a step writes to `$GITHUB_ENV` is set. In GitLab a variable can also be set on the server, so every use has a fallback there.
+Files in `.github/workflows`, `.gitea/workflows` and `.forgejo/workflows`, `action.yml`, `.gitlab-ci.yml` and the files in `.gitlab/ci`. The keys of every `env`, and of `variables` in GitLab, are definitions. What one step has in its `env` is not there for the other steps. Every `run` is read as a shell script. What a step writes to `$GITHUB_ENV` is set. In GitLab a variable can also be set on the server, so every use has a fallback there.
 
 Needed:
 
@@ -727,7 +748,7 @@ jobs:
 
 ## When a variable counts as used
 
-A defined variable is reported as unused only when its name occurs nowhere else outside comments: not in code of any language, not in a configuration file, not in a script. Prose such as Markdown does not count. These are left out as well:
+A defined variable is reported as unused only when its name occurs nowhere else outside comments, in any spelling: `MAX_SIZE`, `max_size`, `maxSize`, `max-size` and `max.size` are the same here. Code of any language counts, and so do configuration files and scripts, but not prose such as Markdown. These are left out as well:
 
 - Names that well known programs read by themselves, such as `POSTGRES_PASSWORD`, `NODE_OPTIONS` and `AWS_REGION`.
 - Names with two underscores in a row, such as `DATABASE__HOST`: libraries for settings put them together.
@@ -736,6 +757,13 @@ A defined variable is reported as unused only when its name occurs nowhere else 
 
 ## When a variable counts as defined
 
-An entry in an env file, in an example file, in a Compose file or in a workflow defines a variable. So does code or a script that sets it, and any other mention in a configuration file, such as a Dockerfile, a Makefile, a Kubernetes manifest or a Terraform module. Variables that the system, the shell, a runner or a hosting platform provides, such as `HOME`, `CI` and `GITHUB_SHA`, need no definition.
+An entry in an env file, in an example file, in a Compose file or in a workflow defines a variable. So does code or a script that sets it, and an assignment in another configuration file: `KEY=1`, `KEY: 1`, `ENV KEY 1`, `ARG KEY`, or `name: KEY` as in a Kubernetes manifest. A list of names and `KEY: ${KEY}` define nothing.
+
+Two kinds of definitions do not count, and are shown behind the finding:
+
+- An env file that git ignores, such as `.env`. Nobody else has it, so the result is the same on every machine. Without git, `.env` and the files with `local`, `test` or `ci` in their name are taken for private.
+- In a monorepo, an env file of another program. A directory with a manifest such as `package.json` is a program when it has an env file or a Dockerfile, or is in `apps`, `services` or `servers`.
+
+Variables that the system, the shell, git, a runner or a hosting platform sets, such as `HOME`, `CI`, `GITHUB_SHA` and `RENDER_GIT_COMMIT`, need no definition. The name of the platform alone is not enough: `RENDER_TOKEN` is one of yours. With `--verbose`, `check` tells which variables it left out for such a reason.
 
 A variable is missing from the example file when it is in no example file above the code that uses it. An `.env.production` or a similar file that git does not ignore counts as an example file, but `.env`, `.env.local` and the files for tests do not.

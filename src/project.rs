@@ -654,18 +654,24 @@ fn hits(root: &Path, path: &Path, search: &AhoCorasick) -> Vec<Hit> {
             after > 0 && spans[after - 1].1 > at
         })
     };
-    let is_in_comment = |at: usize| {
-        let start = memchr::memrchr(b'\n', &bytes[..at]).map_or(0, |found| found + 1);
-        let line = text[start..at].trim_start();
-        ["#", "//", "<!--"]
-            .iter()
-            .any(|mark| line.starts_with(mark))
+    // The words are in order, so each line is looked at once.
+    let (mut searched, mut is_comment) = (0, None);
+    let mut is_in_comment = |at: usize| {
+        let line = memchr::memrchr(b'\n', &bytes[searched..at]).map(|found| searched + found + 1);
+        searched = at;
+        if let Some(start) = line.or(is_comment.is_none().then_some(0)) {
+            let line = text[start..].trim_start();
+            let marks = ["#", "//", "<!--"];
+            is_comment = Some(marks.iter().any(|mark| line.starts_with(mark)));
+        }
+        is_comment == Some(true)
     };
     words
         .into_iter()
         .filter_map(|(pattern, at, end)| {
             let is_code = is_in_code(at);
-            let is_mentioned = is_code || is_configuration && (is_example || !is_in_comment(at));
+            let is_comment = is_in_comment(at);
+            let is_mentioned = is_code || is_configuration && (is_example || !is_comment);
             is_mentioned.then(|| Hit {
                 pattern,
                 text: text[at..end].to_owned(),
@@ -683,15 +689,13 @@ fn hits(root: &Path, path: &Path, search: &AhoCorasick) -> Vec<Hit> {
 fn is_assigned(text: &str, at: usize, end: usize, is_example: bool) -> bool {
     /// More than any line needs.
     const FAR: usize = 200;
-    let begin = memchr::memrchr(b'\n', &text.as_bytes()[at.saturating_sub(FAR)..at])
-        .map_or(at.saturating_sub(FAR), |found| {
-            at.saturating_sub(FAR) + found + 1
-        });
-    let stop =
-        memchr::memchr(b'\n', &text.as_bytes()[end..]).map_or(text.len(), |found| end + found);
-    let (Some(before), Some(after)) = (text.get(begin..at), text.get(end..stop)) else {
-        return false;
-    };
+    let begin = text.floor_char_boundary(at.saturating_sub(FAR));
+    let begin = text[begin..at]
+        .rfind('\n')
+        .map_or(begin, |found| begin + found + 1);
+    let stop = text.floor_char_boundary(end + FAR);
+    let stop = text[end..stop].find('\n').map_or(stop, |found| end + found);
+    let (before, after) = (&text[begin..at], &text[end..stop]);
     let is_quote = |sign: char| matches!(sign, '"' | '\'');
     let before = before.trim_end_matches(is_quote).trim_end();
     let word = before
@@ -912,6 +916,8 @@ impl Traits {
 /// variable, the other is inside that test or after it.
 fn together(one: Need, other: Need) -> Need {
     match (one, other) {
+        // It stops in one place and goes on in another.
+        (Need::Required, Need::Optional) | (Need::Optional, Need::Required) => Need::Plain,
         (Need::Required, _) | (_, Need::Required) => Need::Required,
         (Need::Optional, _) | (_, Need::Optional) => Need::Optional,
         _ => one.max(other),
@@ -986,8 +992,13 @@ fn resolve_classes(files: &mut [FileFacts], prefixes: &mut BTreeSet<String>) {
         }
         (is_settings, found)
     };
+    let given: HashSet<(String, String)> = files
+        .iter_mut()
+        .flat_map(|file| std::mem::take(&mut file.facts.given))
+        .collect();
     let mut reads: Vec<(usize, Read)> = Vec::new();
     for (index, class) in classes.values().flatten() {
+        let start = class;
         let (is_settings, inherited) = ancestors(class);
         if !is_settings {
             continue;
@@ -1002,6 +1013,15 @@ fn resolve_classes(files: &mut [FileFacts], prefixes: &mut BTreeSet<String>) {
         let own = std::iter::once((*index, class));
         for (index, class) in own.chain(inherited) {
             for Field { read, is_alias } in &class.fields {
+                // `Settings(key=...)` needs no variable for the field.
+                let is_given = [read.name.as_str(), "*"]
+                    .iter()
+                    .any(|field| given.contains(&(start.name.clone(), (*field).to_owned())));
+                let need = if is_given {
+                    read.need.min(Need::Plain)
+                } else {
+                    read.need
+                };
                 let name = if *is_alias {
                     read.name.clone()
                 } else {
@@ -1011,6 +1031,7 @@ fn resolve_classes(files: &mut [FileFacts], prefixes: &mut BTreeSet<String>) {
                     index,
                     Read {
                         name,
+                        need,
                         ..read.clone()
                     },
                 ));

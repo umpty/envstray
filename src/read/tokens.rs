@@ -396,15 +396,37 @@ impl<'a> Tokens<'a> {
 
     /// Whether other parts of the statement decide if the value at `at` is read.
     fn is_alternative(&self, at: usize) -> bool {
-        let start = self.statement_start(at);
-        let is_before = (start..at).any(|before| {
-            ["||", "??", "&&"]
-                .iter()
-                .any(|sign| self.is_operator(before, sign))
-                || self.text(before) == "?" && !matches!(self.text(before + 1), "." | "(" | ")")
-                || matches!(self.text(before), "then" | "else")
-                || self.has_word_operators() && matches!(self.text(before), "or" | "and")
-        });
+        let begin = self.statement_start(at);
+        let mut before = at;
+        // Behind a comma is another argument, which decides nothing.
+        let mut is_beside = false;
+        let is_before = loop {
+            let Some(next) = before.checked_sub(1).filter(|next| *next >= begin) else {
+                break false;
+            };
+            before = next;
+            if let Some(open) = self.partner(next).filter(|open| *open < next) {
+                before = open;
+                continue;
+            }
+            match self.text(next) {
+                "(" | "[" => is_beside = false,
+                "{" | "}" | ";" => break false,
+                "," => is_beside = true,
+                _ if is_beside => {}
+                "then" | "else" => break true,
+                "or" | "and" if self.has_word_operators() => break true,
+                "?" if !matches!(self.text(next + 1), "." | "(" | ")") => break true,
+                _ => {
+                    let decides = ["||", "??", "&&"]
+                        .iter()
+                        .any(|sign| self.is_operator(next, sign));
+                    if decides {
+                        break true;
+                    }
+                }
+            }
+        };
         // `ENV.fetch("A") if b` and `os.environ["A"] if b else c`
         let is_after = || {
             let around = self.bracket_around(at).and_then(|open| self.partner(open));
@@ -416,15 +438,14 @@ impl<'a> Tokens<'a> {
         is_before || self.has_word_operators() && is_after()
     }
 
-    /// Where the statement around `index` begins.
+    /// Where the statement around `index` begins, or a place not too far before.
     fn statement_start(&self, index: usize) -> usize {
+        let begin = index.saturating_sub(2 * NEAR);
         if self.has_word_operators() {
             let after = self.lines.partition_point(|line| line.start <= index);
-            return after
-                .checked_sub(1)
-                .map_or(0, |line| self.lines[line].start);
+            let line = after.checked_sub(1).map(|line| self.lines[line].start);
+            return line.unwrap_or_default().max(begin);
         }
-        let begin = index.saturating_sub(2 * NEAR);
         (begin..index)
             .rev()
             .take_while(|at| !matches!(self.text(*at), ";" | "{" | "}"))
@@ -741,14 +762,39 @@ impl<'a> Tokens<'a> {
         if is_joined && !is_unless {
             return None;
         }
-        let is_required = if self.language == Language::Ruby && !self.is_line_start(condition) {
+        if self.language == Language::Ruby && !self.is_line_start(condition) {
             // `raise "no name" unless ENV["NAME"]`
-            matches!(self.text(begin), "raise" | "abort" | "fail" | "exit")
-                && !self.is_passed_on(begin + 1, condition)
+            let is_required = matches!(self.text(begin), "raise" | "abort" | "fail" | "exit")
+                && !self.is_passed_on(begin + 1, condition);
+            is_required.then(|| self.need_of_error(begin))
         } else {
-            self.stops_after(end)
-        };
-        is_required.then_some(Need::Required)
+            self.stop_after(end)
+        }
+    }
+
+    /// What the error at `stop` says. One that names a feature as not available
+    /// is there for a program that runs without the variable.
+    fn need_of_error(&self, stop: usize) -> Need {
+        let is_about_feature = (stop..stop + CLOSE_BY).any(|at| {
+            let text = self.text(at).to_ascii_lowercase();
+            [
+                "forbidden",
+                "unavailable",
+                "disabled",
+                "notimplemented",
+                "badrequest",
+                "notfound",
+                "not_found",
+                "unauthorized",
+            ]
+            .iter()
+            .any(|word| text.contains(word))
+        });
+        if is_about_feature {
+            Need::Optional
+        } else {
+            Need::Required
+        }
     }
 
     /// Whether the error between `raise` or `throw` and `end` is one that came from
@@ -784,9 +830,9 @@ impl<'a> Tokens<'a> {
             || self.are(end, &[".", "empty"])
     }
 
-    /// Whether the program stops in the body that comes after a condition, which
-    /// goes on after `end`.
-    pub(super) fn stops_after(&self, end: usize) -> bool {
+    /// How badly the value is needed when the program stops in the body that comes
+    /// after a condition, which goes on after `end`. Nothing when it goes on.
+    pub(super) fn stop_after(&self, end: usize) -> Option<Need> {
         // The bracket around the condition, a brace or a colon ends it.
         let mut body = end;
         while body < end + NEAR && !matches!(self.text(body), "{" | ":" | ")") {
@@ -798,12 +844,14 @@ impl<'a> Tokens<'a> {
         let is_block = self.text(body.saturating_sub(1)) == "{";
         let block = self.partner(body.saturating_sub(1)).filter(|_| is_block);
         let last = block.unwrap_or(usize::MAX).min(body + CLOSE_BY);
+        let mut has_condition = false;
         for at in body..last {
             let text = self.text(at);
             // Without braces the body is one statement.
             if !is_block && !self.has_word_operators() && text == ";" {
-                return false;
+                return None;
             }
+            has_condition |= matches!(text, "if" | "unless" | "switch" | "case");
             let is_stop = matches!(
                 text,
                 "throw" | "raise" | "panic" | "exit" | "die" | "abort" | "Exit"
@@ -816,11 +864,17 @@ impl<'a> Tokens<'a> {
             };
             let is_passed_on = matches!(text, "throw" | "raise")
                 && (is_end(at + 1) || is_end(at + 2) && self.is_passed_on(at + 1, at + 2));
+            if is_stop && is_passed_on {
+                return None;
+            }
+            if is_stop && has_condition {
+                return Some(Need::Plain);
+            }
             if is_stop {
-                return !is_passed_on;
+                return Some(self.need_of_error(at));
             }
         }
-        false
+        None
     }
 
     /// Follows the name that the value is given to, up to the first test of it:
