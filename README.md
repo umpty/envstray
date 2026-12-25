@@ -70,6 +70,14 @@ envstray list --name 'STRIPE_*'
 
 A variable with a fallback in the code is not reported, unless you ask for it with `--optional`. In a monorepo each part is held against the nearest example file above it.
 
+### How well it works
+
+It ran on 125 public repositories. In the last round, on 16 that it had never seen, 146 of its 197 findings were right when each was looked up by hand. The wrong ones are mostly variables that a function further on can do without. [docs/accuracy.md](docs/accuracy.md) has every round, the repositories, and what is wrong most often.
+
+A repository of 12,000 files takes about 0.4 seconds on 4 cores.
+
+It does not look at values or at the style of env files. [dotenv-linter](https://github.com/dotenv-linter/dotenv-linter) does that well.
+
 ## Development
 
 ```sh
