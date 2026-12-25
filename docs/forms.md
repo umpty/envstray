@@ -1,0 +1,675 @@
+# What is recognized
+
+Every example on this page is run by the tests, in a file of its own. In each of them the variable is called `KEY`, or `APP_KEY` when a prefix is involved.
+
+A use counts as one of two kinds:
+
+- **Needed**: the code takes the value as it is, or stops without it. `check` reports it when nothing defines it.
+- **With a fallback**: the code has a default or tests whether the variable is there. `check` counts it, and reports it with `--optional`. One test in a file covers every use of that variable in the same file.
+
+Comments and the text inside strings never count as a use. Code in tests and examples (`tests/`, `e2e/`, `examples/`, `docs/`, `*.test.ts`, `*_test.go` and the like) shows that a variable is used, but does not make it needed.
+
+## JavaScript and TypeScript
+
+Files ending in `.js`, `.jsx`, `.ts`, `.tsx`, `.mjs`, `.cjs`, `.mts`, `.cts`, `.vue`, `.svelte`, `.astro` and `.prisma`, and scripts that start with `#!` and run in Node, Bun or Deno.
+
+Needed:
+
+```ts
+connect(process.env.KEY);
+
+connect(process.env["KEY"]);
+
+connect(process.env.KEY!);
+
+connect(process.env.KEY as string);
+
+connect((process.env as any).KEY);
+
+connect(process?.env?.KEY);
+
+connect(import.meta.env.KEY);
+
+connect(Bun.env.KEY);
+
+connect(Deno.env.get("KEY"));
+
+const { KEY } = process.env;
+
+const { KEY: key } = process.env;
+
+const { KEY, ...rest } = import.meta.env;
+
+const env = process.env;
+connect(env.KEY);
+
+import { env } from "node:process";
+connect(env.KEY);
+
+import { env as secrets } from "$env/dynamic/private";
+connect(secrets.KEY);
+
+import { KEY } from "$env/static/private";
+
+function start(env: NodeJS.ProcessEnv) { connect(env.KEY); }
+
+const name = "KEY";
+connect(process.env[name]);
+
+if (!process.env.KEY) throw new Error("no key");
+
+const key = process.env.KEY;
+if (!key) { throw new Error("no key"); }
+
+function setting(name: string) { return process.env[name]; }
+connect(setting("KEY"));
+
+const env = cleanEnv(process.env, { KEY: str() });
+
+const env = z.object({ KEY: z.string() }).parse(process.env);
+
+const env = createEnv({ server: { KEY: z.string() }, runtimeEnv: process.env });
+
+this.config.get("KEY");
+
+configService.getOrThrow<string>("KEY");
+
+datasource db { url = env("KEY") }
+```
+
+With a fallback:
+
+```ts
+connect(process.env.KEY ?? "none");
+
+connect(process.env.KEY || "none");
+
+connect((process.env.KEY as string) || "none");
+
+const port = Number(process.env.KEY) || 3000;
+
+if (process.env.KEY) connect(process.env.KEY);
+
+const isOn = process.env.KEY === "1";
+
+const isOn = !!process.env.KEY;
+
+const url = process.env.KEY ? "a" : "b";
+
+const { KEY = "none" } = process.env;
+
+const key = process.env.KEY;
+if (key) connect(key);
+
+const has = "KEY" in process.env;
+
+const env = z.object({ KEY: z.string().default("none") }).parse(process.env);
+
+const env = z.object({ KEY: z.string().optional() }).parse(process.env);
+
+function setting(name: string, fallback?: string) { return process.env[name] ?? fallback; }
+connect(setting("KEY", "none"));
+
+configService.get("KEY", "none");
+
+class Settings { @IsString() ONE: string; TWO: string; KEY: string = "none"; }
+new Settings(process.env);
+```
+
+Set by the code:
+
+```ts
+process.env.KEY = "1";
+
+process.env.KEY ??= "1";
+
+spawn("run", { env: { ...process.env, KEY: "1" } });
+```
+
+In `.html` files `%VITE_KEY%`, `%REACT_APP_KEY%` and `%PUBLIC_KEY%` count as a use.
+
+An object with at least three keys that are all in capitals, inside `z.object`, `Joi.object` or a similar call, is taken for a schema of the environment, also when it is checked in another file. So is a class with at least three fields in capitals, as NestJS projects have. A name that a schema makes optional is optional for all of the JavaScript.
+
+A file with a line of more than 5000 characters is taken for the output of a bundler. It counts as a mention of a name, not as a use.
+
+## Python
+
+Files ending in `.py` and `.pyi`, and scripts that start with `#!` and run in Python.
+
+Needed:
+
+```py
+import os
+connect(os.environ["KEY"])
+
+import os
+connect(os.environ.get("KEY"))
+
+import os
+connect(os.getenv("KEY"))
+
+import os as system
+connect(system.getenv("KEY"))
+
+from os import environ
+connect(environ["KEY"])
+
+from os import getenv as read
+connect(read("KEY"))
+
+import os
+env = os.environ
+connect(env["KEY"])
+
+import os
+NAME = "KEY"
+connect(os.environ[NAME])
+
+import os
+if not os.getenv("KEY"):
+    raise RuntimeError("no key")
+
+import os
+def setting(name):
+    return os.environ[name]
+connect(setting("KEY"))
+
+import environ
+env = environ.Env()
+connect(env("KEY"))
+
+import environ
+env = environ.Env()
+connect(env.str("KEY"))
+
+from decouple import config
+connect(config("KEY", cast=int))
+
+from pydantic_settings import BaseSettings
+class Settings(BaseSettings):
+    key: str
+
+from pydantic_settings import BaseSettings, SettingsConfigDict
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(env_prefix="APP_")
+    key: str
+
+from pydantic_settings import BaseSettings
+class Settings(BaseSettings):
+    secret: str = Field(validation_alias="KEY")
+```
+
+With a fallback:
+
+```py
+import os
+connect(os.environ.get("KEY", "none"))
+
+import os
+connect(os.getenv("KEY") or "none")
+
+import os
+key = (
+    os.getenv("KEY")
+    or "none"
+)
+
+import os
+if os.getenv("KEY"):
+    connect(os.environ["KEY"])
+
+import os
+if "KEY" in os.environ:
+    connect(os.environ["KEY"])
+
+import os
+if key := os.getenv("KEY"):
+    connect(key)
+
+import os
+is_on = os.getenv("KEY") == "1"
+
+import os
+def setting(name, default="none"):
+    return os.getenv(name, default)
+connect(setting("KEY"))
+
+env = Env()
+connect(env.str("KEY", default="none"))
+
+from decouple import config
+connect(config("KEY", default="none"))
+
+from pydantic_settings import BaseSettings
+class Settings(BaseSettings):
+    key: str = "none"
+
+@click.option("--key", envvar="KEY")
+def main(key): ...
+```
+
+Set by the code:
+
+```py
+import os
+os.environ["KEY"] = "1"
+
+import os
+os.environ.setdefault("KEY", "1")
+
+import os
+os.environ.update({"KEY": "1"})
+
+import subprocess
+subprocess.run(["run"], env={"KEY": "1"})
+```
+
+A class counts as pydantic settings when it descends from `BaseSettings`, also through classes in other files.
+
+## Go
+
+Files ending in `.go`.
+
+Needed:
+
+```go
+connect(os.Getenv("KEY"))
+
+connect(syscall.Getenv("KEY"))
+
+const name = "KEY"
+connect(os.Getenv(name))
+
+key := os.Getenv("KEY")
+if key == "" { log.Fatal("no key") }
+
+if key := os.Getenv("KEY"); key == "" { panic("no key") }
+
+key, ok := os.LookupEnv("KEY")
+if !ok { log.Fatal("no key") }
+
+func setting(name string) string { return os.Getenv(name) }
+connect(setting("KEY"))
+
+type Config struct { Key string `env:"KEY,required"` }
+
+type Config struct { Key string `envconfig:"KEY" required:"true"` }
+
+path := os.ExpandEnv("$KEY/bin")
+```
+
+With a fallback:
+
+```go
+if os.Getenv("KEY") != "" { connect() }
+
+key := os.Getenv("KEY")
+if key == "" { key = "none" }
+
+if key := os.Getenv("KEY"); key != "" { connect(key) }
+
+key := cmp.Or(os.Getenv("KEY"), "none")
+
+key, ok := os.LookupEnv("KEY")
+
+func setting(name, fallback string) string { return os.Getenv(name) + fallback }
+connect(setting("KEY", "none"))
+
+type Config struct { Key string `env:"KEY" envDefault:"none"` }
+
+type Config struct { Key string `env:"KEY"` }
+
+flag := cli.StringFlag{Name: "key", EnvVars: []string{"KEY"}}
+
+flag := cli.StringFlag{Name: "key", Sources: cli.EnvVars("KEY")}
+
+viper.BindEnv("key", "KEY")
+```
+
+Set by the code:
+
+```go
+os.Setenv("KEY", "1")
+
+variable := EnvVar{Name: "KEY", Value: "1"}
+```
+
+## Rust
+
+Files ending in `.rs`.
+
+Needed:
+
+```rs
+let key = std::env::var("KEY").unwrap();
+
+let key = env::var("KEY")?;
+
+let key = env::var("KEY").context("no key")?;
+
+let key = env::var_os("KEY").expect("no key");
+
+let key = dotenvy::var("KEY").unwrap();
+
+use std::env::var;
+let key = var("KEY").unwrap();
+
+const NAME: &str = "KEY";
+let key = env::var(NAME).unwrap();
+
+let key = env!("KEY");
+
+struct Args { #[arg(long, env = "KEY")] key: String }
+
+struct Args { #[arg(long, env)] key: String }
+
+fn setting(name: &str) -> String { env::var(name).unwrap() }
+let key = setting("KEY");
+```
+
+With a fallback:
+
+```rs
+let key = env::var("KEY").unwrap_or_default();
+
+let key = env::var("KEY").ok();
+
+if let Ok(key) = env::var("KEY") { connect(key) }
+
+let key = option_env!("KEY");
+
+struct Args { #[arg(env = "KEY", default_value = "none")] key: String }
+
+struct Args { #[arg(env = "KEY")] key: Option<String> }
+
+fn setting(name: &str) -> Option<String> { env::var(name).ok() }
+let key = setting("KEY");
+
+let flag = Arg::new("key").env("KEY");
+```
+
+Set by the code:
+
+```rs
+unsafe { env::set_var("KEY", "1") }
+
+println!("cargo:rustc-env=KEY={value}");
+```
+
+## PHP
+
+Files ending in `.php`, `.phtml` and `.inc`, Blade templates, and scripts that start with `#!` and run in PHP. In the configuration of Symfony, `%env(KEY)%` and `%env(int:KEY)%`.
+
+Needed:
+
+```php
+<?php connect(getenv('KEY'));
+
+<?php connect($_ENV['KEY']);
+
+<?php connect("{$_ENV['KEY']}");
+
+<?php return ['key' => env('KEY')];
+
+<?php connect(Env::get('KEY'));
+
+<?php if (!getenv('KEY')) { throw new Exception('no key'); }
+
+<?php function setting($name) { return getenv($name); }
+connect(setting('KEY'));
+
+<?php class Pay { function __construct(#[Autowire(env: 'KEY')] string $key) {} }
+```
+
+With a fallback:
+
+```php
+<?php return ['key' => env('KEY', 'none')];
+
+<?php connect(getenv('KEY') ?: 'none');
+
+<?php connect($_ENV['KEY'] ?? 'none');
+
+<?php if (isset($_ENV['KEY'])) { connect($_ENV['KEY']); }
+
+<?php connect($_SERVER['KEY']);
+```
+
+Set by the code:
+
+```php
+<?php putenv('KEY=1');
+
+<?php $_ENV['KEY'] = '1';
+```
+
+In a Laravel project the variables that the configuration of the framework and its own packages reads are known. They are used, and they are optional.
+
+## Ruby
+
+Files ending in `.rb`, `.rake`, `.ru`, `.gemspec`, `.jbuilder` and `.erb`, `Rakefile`, `Gemfile` and the like, scripts that start with `#!` and run in Ruby, and the code between `<%` and `%>` in any other text file.
+
+Needed:
+
+```rb
+connect(ENV["KEY"])
+
+connect(ENV.fetch("KEY"))
+
+connect "#{ENV["KEY"]}/path"
+
+raise "no key" unless ENV["KEY"]
+
+NAME = "KEY"
+connect(ENV[NAME])
+
+def setting(name)
+  ENV.fetch(name)
+end
+connect(setting("KEY"))
+```
+
+With a fallback:
+
+```rb
+connect(ENV["KEY"] || "none")
+
+connect(ENV.fetch("KEY", "none"))
+
+connect(ENV.fetch("KEY") { "none" })
+
+connect(ENV["KEY"]) if ENV["KEY"]
+
+connect(ENV["KEY"].presence)
+
+connect if ENV.key?("KEY")
+
+ENV.values_at("KEY", "OTHER")
+```
+
+Set by the code:
+
+```rb
+ENV["KEY"] = "1"
+
+ENV["KEY"] ||= "1"
+```
+
+## Shell
+
+Files ending in `.sh`, `.bash`, `.zsh`, `.ksh` and `.bats`, `.envrc`, scripts that start with `#!` and run in a shell, and the steps of a workflow. Only names in capitals count. A variable that any script assigns is taken for set. In a script that sources another file or runs `eval`, every use has a fallback, because the value may come from there.
+
+Needed:
+
+```sh
+connect "$KEY"
+
+connect "${KEY}"
+
+connect ${KEY:?no key}
+
+connect "$(sign "$KEY")"
+
+if [ -z "$KEY" ]; then
+  echo "no key"
+  exit 1
+fi
+
+cat <<EOF
+key = $KEY
+EOF
+```
+
+With a fallback:
+
+```sh
+connect "${KEY:-none}"
+
+connect "${KEY-none}"
+
+if [ -n "$KEY" ]; then connect "$KEY"; fi
+
+. ./settings
+connect "$KEY"
+```
+
+Set by the script:
+
+```sh
+KEY=1
+
+export KEY=1
+
+read -r KEY
+
+for KEY in a b; do echo; done
+
+: "${KEY:=1}"
+```
+
+## Docker Compose
+
+Files called `compose*.yml`, `docker-compose*.yml` and the same with `.yaml`. The keys below `environment` of a service are definitions, also those merged in with `<<`. `KEY: ${KEY}`, `KEY:` and `- KEY` only hand a variable on.
+
+Needed:
+
+```yaml
+services:
+  app:
+    image: app:${KEY}
+
+services:
+  app:
+    command: run --key $KEY
+
+services:
+  app:
+    environment:
+      - SECRET=${KEY:?no key}
+```
+
+With a fallback:
+
+```yaml
+services:
+  app:
+    image: app:${KEY:-latest}
+
+services:
+  app:
+    environment:
+      - KEY
+```
+
+Defined:
+
+```yaml
+services:
+  app:
+    environment:
+      KEY: 1
+
+services:
+  app:
+    environment:
+      - KEY=1
+
+x-shared: &shared
+  KEY: 1
+services:
+  app:
+    environment:
+      <<: *shared
+```
+
+## CI workflows
+
+Files in `.github/workflows`, `.gitea/workflows` and `.forgejo/workflows`, `action.yml`, `.gitlab-ci.yml` and the files in `.gitlab/ci`. The keys of every `env`, and of `variables` in GitLab, are definitions. Every `run` is read as a shell script. What a step writes to `$GITHUB_ENV` is set. In GitLab a variable can also be set on the server, so every use has a fallback there.
+
+Needed:
+
+```yml
+jobs:
+  test:
+    steps:
+      - run: connect "$KEY"
+```
+
+With a fallback:
+
+```yml
+jobs:
+  test:
+    steps:
+      - run: echo "${KEY:-none}"
+
+jobs:
+  test:
+    if: ${{ env.KEY }}
+```
+
+Defined:
+
+```yml
+env:
+  KEY: 1
+
+jobs:
+  test:
+    env:
+      KEY: 1
+
+jobs:
+  test:
+    steps:
+      - run: connect
+        env:
+          KEY: 1
+
+jobs:
+  test:
+    steps:
+      - run: echo "KEY=1" >> "$GITHUB_ENV"
+```
+
+## What is not recognized
+
+- A name that is put together when the code runs, as in `process.env["APP_" + name]`. The place is listed with `--verbose`, and every variable that begins with `APP_` counts as used.
+- A default that is applied in another function than the one that reads the variable, as in `parse(os.Getenv("KEY"))`. The use counts as needed.
+- Names in small letters are listed but never reported as undefined: bundlers put their own into `process.env`.
+- Other languages, such as Java, C# and Elixir. Their files are searched for the names of defined variables, so nothing that they use is reported as unused.
+
+## When a variable counts as used
+
+A defined variable is reported as unused only when its name occurs nowhere else outside comments: not in code of any language, not in a configuration file, not in a script. Prose such as Markdown does not count. These are left out as well:
+
+- Names that well known programs read by themselves, such as `POSTGRES_PASSWORD`, `NODE_OPTIONS` and `AWS_REGION`.
+- Names with two underscores in a row, such as `DATABASE__HOST`: libraries for settings put them together.
+- Variables in an env file that Compose hands to an image that is not built in the project, and in a file such as `proxy.env` when nothing in the project uses any of them.
+- Variables in a Compose file or a workflow, unless the service is built here or the step runs a command, and the code uses at least five others with the same first word. Everything else there may be meant for a program from elsewhere.
+
+## When a variable counts as defined
+
+An entry in an env file, in an example file, in a Compose file or in a workflow defines a variable. So does code or a script that sets it, and any other mention in a configuration file, such as a Dockerfile, a Makefile, a Kubernetes manifest or a Terraform module. Variables that the system, the shell, a runner or a hosting platform provides, such as `HOME`, `CI` and `GITHUB_SHA`, need no definition.
+
+A variable is missing from the example file when it is in no example file above the code that uses it. An `.env.production` or a similar file that git does not ignore counts as an example file, but `.env`, `.env.local` and the files for tests do not.

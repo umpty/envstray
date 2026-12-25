@@ -1,0 +1,10 @@
+---
+source: tests/cli/list.rs
+expression: run.stdout
+---
+API_HOST
+  used     a.rb:2
+  defined  setup.sh:1
+API_TOKEN
+  used     a.rb:1
+  defined  .env.example:1

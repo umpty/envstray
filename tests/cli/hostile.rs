@@ -1,0 +1,160 @@
+use std::time::{Duration, Instant};
+
+use crate::common::Tree;
+
+/// Far more than any of these takes, also on a busy machine without
+/// optimization, and far less than work that grows with the square.
+const PATIENCE: Duration = Duration::from_secs(20);
+
+#[test]
+fn repeated_openings_take_linear_time() {
+    const SIZE: usize = 300_000;
+    let patterns: [(&str, &[&str]); 9] = [
+        (
+            "a.js",
+            &[
+                "'",
+                "`${",
+                "/*",
+                "(",
+                "\\'",
+                "/",
+                "{\"",
+                "process.env[",
+                "a=process.env\n",
+                "function a(b)",
+            ],
+        ),
+        (
+            "a.py",
+            &[
+                "f\"{",
+                "\"\"\"",
+                "class A(B):\n x:",
+                "def a(b):",
+                "'\\",
+                "os.environ[",
+            ],
+        ),
+        (
+            "a.rb",
+            &["<<A ", "%w(", "\"#{", "<<A\n", "=begin", "ENV[", "/a"],
+        ),
+        (
+            "a.php",
+            &[
+                "<?php \"$a ",
+                "<?php <<<A ",
+                "<?php ",
+                "{{",
+                "\"{$",
+                "\"$a[",
+                "<?php env(",
+            ],
+        ),
+        ("a.go", &["`", "/*", "env:\"", "os.Getenv(", "if a := b;"]),
+        ("a.rs", &["r#\"", "'a", "/*", "#[arg(env", "env::var("]),
+        (
+            "a.sh",
+            &["$(", "${A:-", "\"", "`", "<<A\n", "((", "A=", "[ -z $A "],
+        ),
+        (
+            ".env",
+            &[
+                "A=\"",
+                "A='",
+                "A=`x\n",
+                "A=\"\"\"\n",
+                "A=-----BEGIN \n",
+                "$",
+                "#A=",
+            ],
+        ),
+        (
+            "compose.yaml",
+            &["[", "- ", "a: {", "&a ", "*a ", "${", "\"", "? ", "- a:\n "],
+        ),
+    ];
+    for (path, openings) in patterns {
+        for opening in openings {
+            let tree = Tree::new(&[(path, &opening.repeat(SIZE / opening.len()))]);
+            let start = Instant::now();
+            let run = tree.run(&["check", "--quiet"]);
+            assert!(
+                matches!(run.code, Some(0 | 1)),
+                "{path} {opening:?} {:?} {}",
+                run.code,
+                run.stderr
+            );
+            let time = start.elapsed();
+            assert!(time < PATIENCE, "{path} {opening:?} {time:?}");
+        }
+    }
+}
+
+#[test]
+fn control_characters_do_not_reach_the_terminal() {
+    if cfg!(windows) {
+        return;
+    }
+    let tree = Tree::new(&[("a\x1b[31m\u{202e}.js", "f(process.env.API_TOKEN)\n")]);
+    let run = tree.run(&["check"]);
+    assert!(
+        run.stdout.contains("a\\u{1b}[31m\\u{202e}.js:1"),
+        "{}",
+        run.stdout
+    );
+}
+
+#[test]
+fn files_that_are_no_text_are_left_out() {
+    let tree = Tree::new(&[]);
+    tree.write("a.js", b"process.env.API_TOKEN\0");
+    tree.write(".env", b"\xff\xfeA\0=\x001\0");
+    tree.write("b.js", b"f(process.env.\xff); f(process.env.REAL_ONE)");
+    let run = tree.run(&["check"]);
+    assert_eq!(
+        run.stderr.lines().next().unwrap(),
+        "envstray: .env: not UTF-8 text, left out"
+    );
+    assert_eq!(tree.findings(&[]), ["undefined REAL_ONE"]);
+}
+
+#[test]
+fn a_very_large_file_is_left_out() {
+    let mut code = "f(process.env.API_TOKEN)\n".to_owned();
+    code.push_str(&"// data\n".repeat(600_000));
+    let tree = Tree::new(&[("a.js", &code), ("data.json", &code)]);
+    let run = tree.run(&["check"]);
+    assert_eq!((run.code, run.stdout.as_str()), (Some(0), ""));
+    assert!(
+        run.stderr
+            .starts_with("envstray: a.js: too large, left out\n"),
+        "{}",
+        run.stderr
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn links_and_devices_are_not_followed() {
+    use std::os::unix::fs::symlink;
+    let outside = Tree::new(&[
+        ("a.js", "f(process.env.OUTSIDE)\n"),
+        ("shared", "SHARED=1\n"),
+    ]);
+    let tree = Tree::new(&[
+        ("a.js", "f(process.env.SHARED)\n"),
+        (".env.b", "B=1\nB=1\n"),
+    ]);
+    symlink(outside.path("."), tree.path("linked")).unwrap();
+    symlink(tree.path("."), tree.path("loop")).unwrap();
+    symlink("/dev/zero", tree.path(".env.zero")).unwrap();
+    symlink("nowhere", tree.path(".env.nowhere")).unwrap();
+    symlink(".env.b", tree.path(".env.c")).unwrap();
+    // An env file is often kept elsewhere and linked, so it is read.
+    symlink(outside.path("shared"), tree.path(".env")).unwrap();
+    assert_eq!(tree.findings(&["--ignore", "B"]), [""; 0]);
+    let run = tree.run(&["check", "--json", "--only", "duplicate"]);
+    assert_eq!(run.json().len(), 1, "{}", run.stdout);
+}

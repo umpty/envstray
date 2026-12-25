@@ -1,0 +1,848 @@
+//! What the languages have in common: brackets, functions, constants, and what
+//! happens to a value that was read.
+
+use super::{Call, Facts, Helper, Need, Read, Set, is_loud_name, is_name};
+use crate::lexer::{Kind, Language, Token};
+use crate::source::Source;
+
+/// The tokens of a file, with the partner of each bracket.
+pub(super) struct Tokens<'a> {
+    pub(super) language: Language,
+    source: &'a Source,
+    list: &'a [Token<'a>],
+    partners: Vec<usize>,
+    functions: Vec<Function<'a>>,
+}
+
+struct Function<'a> {
+    name: &'a str,
+    /// Whether it says in its type that there may be no result.
+    is_optional: bool,
+    parameters: Vec<Parameter<'a>>,
+    body: usize,
+    end: usize,
+}
+
+#[derive(Default)]
+struct Parameter<'a> {
+    name: &'a str,
+    /// Whether it has a default other than nothing.
+    has_default: bool,
+}
+
+/// What stands where the name of a variable is expected.
+enum Key<'a> {
+    Name(&'a str),
+    /// A constant or a parameter that holds the name.
+    Word(&'a str),
+    /// A name that begins like this, which may be nothing.
+    Computed(&'a str),
+    /// Something that no variable is called.
+    Other,
+}
+
+const NONE: usize = usize::MAX;
+/// How far to look for the `if` around a value, and into its body.
+const NEAR: usize = 40;
+const CLOSE_BY: usize = 14;
+/// How far a local name is followed.
+const FUNCTION: usize = 250;
+
+impl<'a> Tokens<'a> {
+    pub(super) fn new(language: Language, source: &'a Source, list: &'a [Token<'a>]) -> Self {
+        let mut tokens = Self {
+            language,
+            source,
+            list,
+            partners: partners(list),
+            functions: Vec::new(),
+        };
+        tokens.functions = tokens.find_functions();
+        tokens
+    }
+
+    pub(super) fn len(&self) -> usize {
+        self.list.len()
+    }
+
+    pub(super) fn line(&self, index: usize) -> u32 {
+        self.list
+            .get(index)
+            .map_or(0, |token| self.source.line(token.start))
+    }
+
+    /// The word or sign at `index`, or nothing for a string.
+    pub(super) fn text(&self, index: usize) -> &'a str {
+        match self.list.get(index) {
+            Some(token) if matches!(token.kind, Kind::Word | Kind::Sign) => token.text,
+            _ => "",
+        }
+    }
+
+    pub(super) fn word(&self, index: usize) -> Option<&'a str> {
+        let token = self.list.get(index)?;
+        (token.kind == Kind::Word).then_some(token.text)
+    }
+
+    /// The content of the string at `index`, when it is the same on every run.
+    pub(super) fn literal(&self, index: usize) -> Option<&'a str> {
+        let token = self.list.get(index)?;
+        (token.kind == Kind::Text).then_some(token.text)
+    }
+
+    /// The part of the string at `index` before the code in it.
+    pub(super) fn mixed(&self, index: usize) -> Option<&'a str> {
+        let token = self.list.get(index)?;
+        (token.kind == Kind::Mixed).then_some(token.text)
+    }
+
+    /// Whether these words and signs follow each other from `index` on.
+    pub(super) fn are(&self, index: usize, texts: &[&str]) -> bool {
+        let mut at = index;
+        texts.iter().all(|text| {
+            let is_same = self.text(at) == *text;
+            at += 1;
+            is_same
+        })
+    }
+
+    /// Whether the signs from `index` on form this operator.
+    pub(super) fn is_operator(&self, index: usize, operator: &str) -> bool {
+        let first = self.list.get(index).map_or(0, |token| token.start);
+        operator.char_indices().enumerate().all(|(count, (at, _))| {
+            self.list.get(index + count).is_some_and(|token| {
+                token.kind == Kind::Sign
+                    && token.start == first + at
+                    && token.text == &operator[at..=at]
+            })
+        })
+    }
+
+    fn ends_operator(&self, end: usize, operator: &str) -> bool {
+        end >= operator.len() && self.is_operator(end - operator.len(), operator)
+    }
+
+    /// The other end of the bracket at `index`.
+    pub(super) fn partner(&self, index: usize) -> Option<usize> {
+        self.partners
+            .get(index)
+            .copied()
+            .filter(|partner| *partner != NONE)
+    }
+
+    pub(super) fn is_line_start(&self, index: usize) -> bool {
+        index == 0 || self.line(index - 1) < self.line(index)
+    }
+
+    pub(super) fn column(&self, index: usize) -> usize {
+        self.list
+            .get(index)
+            .map_or(0, |token| self.source.column(token.start))
+    }
+
+    /// Where each argument between the brackets at `open` begins and ends.
+    pub(super) fn arguments(&self, open: usize) -> Vec<(usize, usize)> {
+        let Some(close) = self.partner(open) else {
+            return Vec::new();
+        };
+        let mut found = Vec::new();
+        let (mut start, mut at) = (open + 1, open + 1);
+        while at < close {
+            if self.text(at) == "," {
+                found.push((start, at));
+                start = at + 1;
+            }
+            at = self.partner(at).filter(|end| *end > at).unwrap_or(at) + 1;
+        }
+        if start < close {
+            found.push((start, close));
+        }
+        found
+    }
+
+    /// Goes back over `a.b::c` to where the expression before `index` begins.
+    pub(super) fn start_of_chain(&self, index: usize) -> usize {
+        let mut start = index;
+        loop {
+            let link = if self.ends_operator(start, "::")
+                || self.ends_operator(start, "->")
+                || self.ends_operator(start, "?.")
+            {
+                2
+            } else if start > 0 && self.text(start - 1) == "." {
+                1
+            } else {
+                return start;
+            };
+            let Some(before) = start.checked_sub(link + 1) else {
+                return start;
+            };
+            if self.word(before).is_none() {
+                return start;
+            }
+            start = before;
+        }
+    }
+
+    pub(super) fn add_read(&self, facts: &mut Facts, name: &str, at: usize, need: Need) {
+        if is_loud_name(name) && name.ends_with('_') {
+            facts.prefixes.push(name.to_owned());
+        } else if is_name(name) {
+            facts.reads.push(Read {
+                name: name.to_owned(),
+                need,
+                line: self.line(at),
+            });
+        }
+    }
+
+    pub(super) fn add_set(&self, facts: &mut Facts, name: &str, at: usize) {
+        if is_name(name) {
+            facts.sets.push(Set {
+                name: name.to_owned(),
+                line: self.line(at),
+            });
+        }
+    }
+
+    /// Notes the read of the variable named at `key`, in an expression that runs
+    /// from `start` up to `end`. `need` is asked when the name is known.
+    pub(super) fn add_key(
+        &self,
+        facts: &mut Facts,
+        key: usize,
+        (start, end): (usize, usize),
+        need: Option<Need>,
+    ) {
+        let need = need.unwrap_or_else(|| self.need(start, end));
+        match self.key(key) {
+            Key::Name(name) => self.add_read(facts, name, key, need),
+            Key::Word(word) => {
+                if let Some((function, argument)) = self.parameter(key, word) {
+                    facts.helpers.push(Helper {
+                        function: function.name.to_owned(),
+                        argument,
+                        through: None,
+                        has_fallback: has_fallback(function, argument),
+                        passes_more: false,
+                        need: function.need(argument, need),
+                    });
+                } else {
+                    facts.by_constant.push(Read {
+                        name: word.to_owned(),
+                        need,
+                        line: self.line(key),
+                    });
+                }
+            }
+            Key::Computed(beginning) => {
+                facts.computed.push(self.line(key));
+                if is_name(beginning) {
+                    facts.prefixes.push(beginning.to_owned());
+                }
+            }
+            Key::Other => {}
+        }
+    }
+
+    fn key(&self, index: usize) -> Key<'a> {
+        let Some(token) = self.list.get(index) else {
+            return Key::Other;
+        };
+        let is_joined = matches!(self.text(index + 1), "+" | "." | "%");
+        match token.kind {
+            Kind::Text if is_joined => Key::Computed(token.text),
+            Kind::Text if is_name(token.text) => Key::Name(token.text),
+            Kind::Mixed => Key::Computed(token.text),
+            Kind::Word => {
+                // The last word of `module.NAME`, `Type::NAME` or `self.name`.
+                let mut at = index;
+                loop {
+                    let next = if self.is_operator(at + 1, "::") {
+                        at + 3
+                    } else if self.text(at + 1) == "." {
+                        at + 2
+                    } else {
+                        break;
+                    };
+                    if self.word(next).is_none() {
+                        break;
+                    }
+                    at = next;
+                }
+                if matches!(self.text(at + 1), "]" | ")" | ",") {
+                    Key::Word(self.text(at))
+                } else {
+                    Key::Computed("")
+                }
+            }
+            Kind::Sign if matches!(token.text, "&" | "*") => self.key(index + 1),
+            _ => Key::Other,
+        }
+    }
+
+    /// The function around `index` that has `word` as a parameter.
+    fn parameter(&self, index: usize, word: &str) -> Option<(&Function<'a>, usize)> {
+        let after = self
+            .functions
+            .partition_point(|function| function.body <= index);
+        self.functions[..after]
+            .iter()
+            .rev()
+            .take(NEAR)
+            .filter(|function| function.end > index)
+            .find_map(|function| {
+                let position = function
+                    .parameters
+                    .iter()
+                    .position(|parameter| parameter.name == word)?;
+                Some((function, position))
+            })
+    }
+
+    /// Whether the program can do without the value that is read between `start`
+    /// and `end`.
+    pub(super) fn need(&self, start: usize, end: usize) -> Need {
+        let (need, start, end) = self.need_of_tested(start, end);
+        need.or_else(|| self.need_of_assigned(start, end))
+            .unwrap_or(Need::Plain)
+    }
+
+    /// Looks at the test that the value is a part of, if any, and returns the
+    /// value with the brackets and conversions around it.
+    fn need_of_tested(&self, start: usize, end: usize) -> (Option<Need>, usize, usize) {
+        let (mut start, mut end) = (start, end);
+        let mut is_tested = self.is_tested(start, end);
+        for _ in 0..8 {
+            if self.text(end) == "as"
+                && start > 0
+                && self.text(start - 1) == "("
+                && let Some(close) = self.partner(start - 1)
+            {
+                end = close;
+            }
+            if is_tested || start == 0 || self.text(start - 1) != "(" || self.text(end) != ")" {
+                break;
+            }
+            let word = start.checked_sub(2).and_then(|before| self.word(before));
+            start -= 1;
+            end += 1;
+            is_tested = match word {
+                Some(
+                    "isset" | "empty" | "Boolean" | "bool" | "defined" | "strlen" | "len" | "if"
+                    | "elif" | "elsif" | "unless" | "while",
+                ) => true,
+                Some(word) if !matches!(word, "return" | "echo" | "print" | "and" | "or") => {
+                    start = self.start_of_chain(start - 1);
+                    self.is_tested(start, end)
+                }
+                _ => self.is_tested(start, end),
+            };
+        }
+        let need = is_tested.then(|| self.guard(start, end).unwrap_or(Need::Optional));
+        (need, start, end)
+    }
+
+    fn has_word_operators(&self) -> bool {
+        matches!(self.language, Language::Python | Language::Ruby)
+    }
+
+    fn is_word_operator(&self, index: usize) -> bool {
+        match self.text(index) {
+            "or" | "and" | "is" | "in" => true,
+            // On a line of its own it begins a statement.
+            "if" | "unless" | "then" | "not" => !self.is_line_start(index),
+            _ => false,
+        }
+    }
+
+    fn is_tested(&self, start: usize, end: usize) -> bool {
+        // `cmp.Or(os.Getenv("A"), "b")`
+        if start > 3 && self.are(start - 4, &["cmp", ".", "Or", "("]) && self.text(end) == "," {
+            return true;
+        }
+        let after = ["??", "||", "&&", "==", "!=", "?", "=~", "&."];
+        if after.iter().any(|operator| self.is_operator(end, operator))
+            || self.has_word_operators() && self.is_word_operator(end)
+        {
+            return true;
+        }
+        let Some(before) = start.checked_sub(1) else {
+            return false;
+        };
+        let operators = ["??", "||", "&&", "==", "!=", "!"];
+        operators
+            .iter()
+            .any(|operator| self.ends_operator(start, operator))
+            || matches!(
+                self.text(before),
+                "if" | "elif"
+                    | "elsif"
+                    | "unless"
+                    | "while"
+                    | "when"
+                    | "not"
+                    | "and"
+                    | "or"
+                    | "typeof"
+            )
+    }
+
+    /// Required when the value is in a condition that stops the program without
+    /// it, as in `if (!value) throw`.
+    fn guard(&self, start: usize, end: usize) -> Option<Need> {
+        let begin = start.saturating_sub(NEAR);
+        let condition = (begin..start)
+            .rev()
+            .take_while(|at| {
+                // In Go a statement can come first: `if v := f(); v == ""`.
+                let is_end = self.text(*at) == ";" && self.language != Language::Go;
+                !is_end && !matches!(self.text(*at), "{" | "}")
+            })
+            .find(|at| matches!(self.text(*at), "if" | "unless" | "elif" | "elsif"))?;
+        let is_unless = self.text(condition) == "unless";
+        if !is_unless && !self.is_absence_test(start, end) {
+            return None;
+        }
+        // Another condition can hold as well, so the program may go on.
+        let is_joined = self.is_operator(end, "&&")
+            || self.text(end) == "and"
+            || (condition..start).any(|at| self.is_operator(at, "&&") || self.text(at) == "and");
+        if is_joined && !is_unless {
+            return None;
+        }
+        let is_required = if self.language == Language::Ruby && !self.is_line_start(condition) {
+            // `raise "no name" unless ENV["NAME"]`
+            let line = self.line(condition);
+            let first = (begin..condition).find(|at| self.line(*at) == line);
+            first.is_some_and(|first| {
+                matches!(self.text(first), "raise" | "abort" | "fail" | "exit")
+            })
+        } else {
+            self.stops_after(end)
+        };
+        is_required.then_some(Need::Required)
+    }
+
+    /// Whether the condition holds when the value between `start` and `end` is
+    /// missing: `!value`, `value == ""`, `value is None`.
+    fn is_absence_test(&self, start: usize, end: usize) -> bool {
+        let is_negated = self.ends_operator(start, "!") && !self.ends_operator(start, "!!")
+            || start > 0 && matches!(self.text(start - 1), "not" | "empty");
+        let is_empty = |at: usize| {
+            self.literal(at) == Some("")
+                || matches!(
+                    self.text(at),
+                    "undefined" | "null" | "None" | "nil" | "typeof"
+                )
+        };
+        is_negated
+            || ["===", "=="]
+                .iter()
+                .any(|equal| self.is_operator(end, equal) && is_empty(end + equal.len()))
+            || self.text(end) == "is" && is_empty(end + 1)
+            || self.are(end, &[".", "is_empty"])
+            || self.are(end, &[".", "blank"])
+            || self.are(end, &[".", "nil"])
+    }
+
+    /// Whether the program stops in the body that comes after a condition.
+    pub(super) fn stops_after(&self, end: usize) -> bool {
+        let mut body = end;
+        while body < end + NEAR
+            && !matches!(self.text(body), "{" | ":" | "throw" | "raise" | "exit")
+        {
+            body += 1;
+        }
+        // In Python and Ruby a new line begins the body.
+        (body..body + CLOSE_BY).any(|at| {
+            let text = self.text(at);
+            matches!(
+                text,
+                "throw" | "raise" | "panic" | "exit" | "die" | "abort" | "Exit" | "abort_if"
+            ) || text.starts_with("fatal")
+                || text.starts_with("Fatal")
+                || text == "New" && self.text(at.saturating_sub(2)) == "errors"
+                || text == "Errorf" && self.text(at.saturating_sub(2)) == "fmt"
+        })
+    }
+
+    /// Follows the name that the value is given to, up to the first test of it:
+    /// `v := os.Getenv("X")`, and then `if v == ""`.
+    fn need_of_assigned(&self, start: usize, end: usize) -> Option<Need> {
+        let equal = start.checked_sub(1)?;
+        if self.text(equal) != "=" {
+            return None;
+        }
+        let mut target = equal.checked_sub(1)?;
+        while matches!(self.text(target), ":" | "string" | "String") {
+            target = target.checked_sub(1)?;
+        }
+        let name = self.word(target)?;
+        if target > 0 && matches!(self.text(target - 1), "if" | "elif" | "while") {
+            // `if v := os.getenv("X"):` in Python. Go goes on with a condition.
+            if self.text(end) != ";" {
+                return Some(Need::Optional);
+            }
+        }
+        // A constant of the file can be tested anywhere, a local name nearby.
+        let far = if is_loud_name(name) {
+            self.len()
+        } else {
+            self.len().min(end + FUNCTION)
+        };
+        for at in end..far {
+            if self.word(at) != Some(name) || at > 0 && self.text(at - 1) == "." {
+                continue;
+            }
+            let after = at + 1;
+            if self.text(after) == "=" && self.text(after + 1) != "=" && !self.is_line_start(at) {
+                continue;
+            }
+            let is_asked = self.text(after) == "."
+                && matches!(
+                    self.text(after + 1),
+                    "present" | "blank" | "nil" | "presence" | "is_empty" | "is_none" | "is_some"
+                );
+            if is_asked {
+                return Some(self.guard(at, after).unwrap_or(Need::Optional));
+            }
+            if let (Some(need), ..) = self.need_of_tested(at, after) {
+                return Some(need);
+            }
+        }
+        None
+    }
+
+    /// Finds what is written alike in every language: calls, constants, and
+    /// functions that hand a name on.
+    pub(super) fn read_common(&self, facts: &mut Facts) {
+        for index in 0..self.len() {
+            let Some(token) = self.list.get(index) else {
+                return;
+            };
+            match token.kind {
+                Kind::Text => self.read_text(index, token.text, facts),
+                Kind::Word => {
+                    if token.text == "env" {
+                        self.read_env_object(index, facts);
+                    }
+                    self.read_call(index, token.text, facts);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn read_text(&self, index: usize, text: &str, facts: &mut Facts) {
+        if !is_loud_name(text) {
+            return;
+        }
+        if text.ends_with('_') {
+            facts.prefixes.push(text.to_owned());
+            return;
+        }
+        if self.is_paired_with_value(index) {
+            self.add_set(facts, text, index);
+        }
+        if let Some(constant) = self.constant(index) {
+            facts.constants.push((constant.to_owned(), text.to_owned()));
+        }
+    }
+
+    /// `{ name: "NAME", value: ... }`, which sets a variable for a container.
+    fn is_paired_with_value(&self, index: usize) -> bool {
+        index > 1
+            && matches!(self.text(index - 1), ":" | "=")
+            && matches!(self.text(index - 2), "name" | "Name" | "key" | "Key")
+            && self.text(index + 1) == ","
+            && matches!(
+                self.text(index + 2),
+                "value" | "Value" | "valueFrom" | "ValueFrom"
+            )
+    }
+
+    /// The name that the string at `index` is given to.
+    fn constant(&self, index: usize) -> Option<&'a str> {
+        let sign = index.checked_sub(1)?;
+        let before = sign.checked_sub(1)?;
+        match self.text(sign) {
+            ":" if self.language == Language::JavaScript => self.word(before),
+            "=" => {
+                let word = self.word(before);
+                if self.text(before) == ":" {
+                    return self.word(before.checked_sub(1)?);
+                }
+                let typed = (before.saturating_sub(6)..before)
+                    .rev()
+                    .take_while(|at| !matches!(self.text(*at), ";" | "," | "{" | "}" | "("))
+                    .find(|at| self.text(*at) == ":");
+                if let Some(colon) = typed {
+                    return self.word(colon.checked_sub(1)?);
+                }
+                if self.language == Language::Go && word == Some("string") {
+                    return self.word(before.checked_sub(1)?);
+                }
+                word
+            }
+            _ => None,
+        }
+    }
+
+    /// `spawn(command, { env: { NAME: "1" } })` and `run(env={"NAME": "1"})`.
+    fn read_env_object(&self, index: usize, facts: &mut Facts) {
+        let is_object = matches!(self.text(index + 1), ":" | "=")
+            && self.text(index + 2) == "{"
+            && matches!(
+                self.language,
+                Language::JavaScript | Language::Python | Language::Ruby
+            );
+        if !is_object {
+            return;
+        }
+        for (from, to) in self.arguments(index + 2) {
+            let name = self.word(from).or_else(|| self.literal(from));
+            let Some(name) = name.filter(|name| is_loud_name(name)) else {
+                continue;
+            };
+            // `NAME: process.env.NAME` only hands it on.
+            let is_itself =
+                (from + 1..to).any(|at| self.text(at) == name || self.literal(at) == Some(name));
+            if self.text(from + 1) == ":" && !is_itself {
+                self.add_set(facts, name, from);
+            }
+        }
+    }
+
+    fn read_call(&self, index: usize, function: &'a str, facts: &mut Facts) {
+        let mut open = index + 1;
+        if self.language == Language::JavaScript && self.text(open) == "<" {
+            let close = (open..open + CLOSE_BY).find(|at| self.text(*at) == ">");
+            open = close.map_or(open, |close| close + 1);
+        }
+        if self.text(open) != "(" {
+            return;
+        }
+        let Some(close) = self.partner(open) else {
+            return;
+        };
+        let lowercase = function.to_ascii_lowercase();
+        let is_about_names = ["env", "config", "setting", "require", "must", "var"]
+            .iter()
+            .any(|part| lowercase.contains(part));
+        let arguments = self.arguments(open);
+        for (argument, (from, to)) in arguments.iter().copied().take(3).enumerate() {
+            if to != from + 1 {
+                continue;
+            }
+            let has_more = argument + 1 < arguments.len();
+            let start = || self.start_of_chain(index);
+            if let Some(text) = self.literal(from) {
+                if is_loud_name(text) {
+                    facts.calls.push(Call {
+                        function: function.to_owned(),
+                        argument,
+                        has_more,
+                        read: Read {
+                            name: text.to_owned(),
+                            need: self.need(start(), close + 1),
+                            line: self.line(from),
+                        },
+                    });
+                }
+            } else if let Some(word) = self.word(from)
+                && is_about_names
+                && let Some((outer, position)) = self.parameter(from, word)
+            {
+                facts.helpers.push(Helper {
+                    function: outer.name.to_owned(),
+                    argument: position,
+                    through: Some((function.to_owned(), argument)),
+                    has_fallback: has_fallback(outer, position),
+                    passes_more: has_more,
+                    need: outer.need(position, Need::Plain),
+                });
+            }
+        }
+    }
+
+    fn find_functions(&self) -> Vec<Function<'a>> {
+        (0..self.len())
+            .filter_map(|index| self.function_at(index))
+            .collect()
+    }
+
+    /// The function whose name is at `index`, when it is defined there.
+    fn function_at(&self, index: usize) -> Option<Function<'a>> {
+        let name = self.word(index)?;
+        let before = index.checked_sub(1).map_or("", |before| self.text(before));
+        let mut open = index + 1;
+        if self.text(open) == "<" {
+            open = (open..open + NEAR).find(|at| self.text(*at) == "(")?;
+        }
+        let is_marked = match before {
+            "function" | "def" | "fn" | "func" | "." => before != ".",
+            ")" if self.language == Language::Go => {
+                let receiver = self.partner(index - 1)?;
+                receiver > 0 && self.text(receiver - 1) == "func"
+            }
+            "&" => index > 1 && self.text(index - 2) == "function",
+            _ => false,
+        };
+        if !is_marked {
+            if self.language != Language::JavaScript || before == "." {
+                return None;
+            }
+            // `name = (a) =>`, `name = function (a)`, `name: (a) =>` or a method.
+            if matches!(self.text(open), "=" | ":") {
+                open += 1;
+                while matches!(self.text(open), "async" | "function") {
+                    open += 1;
+                }
+                if self.text(open) == "<" {
+                    open = (open..open + NEAR).find(|at| self.text(*at) == "(")?;
+                }
+            } else if matches!(name, "if" | "for" | "while" | "switch" | "catch" | "return") {
+                return None;
+            }
+        }
+        if self.text(open) != "(" {
+            return None;
+        }
+        let close = self.partner(open)?;
+        let parameters = self.parameters(open);
+        if parameters.is_empty() {
+            return None;
+        }
+        let end = self.end_of_function(index, close, is_marked)?;
+        let is_optional = self.language == Language::Rust
+            && (close..end)
+                .take_while(|at| self.text(*at) != "{")
+                .any(|at| self.text(at) == "Option");
+        Some(Function {
+            name,
+            is_optional,
+            parameters,
+            body: close,
+            end,
+        })
+    }
+
+    fn end_of_function(&self, name: usize, close: usize, is_marked: bool) -> Option<usize> {
+        if matches!(self.language, Language::Python | Language::Ruby) {
+            // `def` begins the line, or a word such as `async` before it does.
+            let mut before = (name.saturating_sub(3)..name).rev();
+            let first = before.find(|at| self.is_line_start(*at))?;
+            let column = self.column(first);
+            let mut at = close + 1;
+            while at < self.len() && !(self.is_line_start(at) && self.column(at) <= column) {
+                at += 1;
+            }
+            return Some(at);
+        }
+        let brace = (close..close + NEAR).find(|at| matches!(self.text(*at), "{" | ";"));
+        let is_arrow = (close..close + NEAR).find(|at| self.is_operator(*at, "=>"));
+        match (brace, is_arrow) {
+            (_, Some(arrow)) if brace.is_none_or(|brace| arrow < brace) => {
+                let body = arrow + 2;
+                Some(self.partner(body).unwrap_or(body + 2 * NEAR))
+            }
+            (Some(brace), _) if self.text(brace) == "{" => {
+                // A call is followed by a block only when it is a definition.
+                let is_method = is_marked || brace == close + 1 || self.text(close + 1) == ":";
+                is_method.then(|| self.partner(brace)).flatten()
+            }
+            _ => None,
+        }
+    }
+
+    fn parameters(&self, open: usize) -> Vec<Parameter<'a>> {
+        let arguments = self.arguments(open).into_iter();
+        arguments
+            .map(|(from, to)| {
+                let mut words = (from..to).filter_map(|at| self.word(at));
+                let name = if self.language == Language::Php {
+                    words.find(|word| word.starts_with('$'))
+                } else {
+                    words.find(|word| {
+                        !matches!(
+                            *word,
+                            "public" | "private" | "protected" | "readonly" | "mut"
+                        )
+                    })
+                };
+                let equal = (from..to).find(|at| self.text(*at) == "=");
+                let has_default = equal.is_some_and(|equal| {
+                    !matches!(
+                        self.text(equal + 1),
+                        "None" | "null" | "nil" | "undefined" | "NULL"
+                    )
+                });
+                Parameter {
+                    name: name.unwrap_or_default(),
+                    has_default,
+                }
+            })
+            .collect()
+    }
+}
+
+impl Function<'_> {
+    /// What the function does without the variable named by an argument, when it
+    /// reads it with this need.
+    fn need(&self, argument: usize, read: Need) -> Need {
+        let next = self.parameters.get(argument + 1);
+        let has_default = next.is_some_and(|next| next.has_default);
+        if read != Need::Required && (has_default || self.is_optional) {
+            Need::Optional
+        } else {
+            read
+        }
+    }
+}
+
+fn has_fallback(function: &Function<'_>, argument: usize) -> bool {
+    let next = function.parameters.get(argument + 1);
+    next.is_some_and(|next| {
+        let name = next.name.to_ascii_lowercase();
+        ["def", "fallback", "alt", "other", "val", "dflt", "else"]
+            .iter()
+            .any(|part| name.contains(part))
+    })
+}
+
+fn partners(list: &[Token<'_>]) -> Vec<usize> {
+    let mut partners = vec![NONE; list.len()];
+    let mut open: Vec<(usize, &str)> = Vec::new();
+    for (index, token) in list.iter().enumerate() {
+        match (token.kind, token.text) {
+            (Kind::Enter, _) => open.push((index, "Leave")),
+            (Kind::Sign, "(") => open.push((index, ")")),
+            (Kind::Sign, "[") => open.push((index, "]")),
+            (Kind::Sign, "{") => open.push((index, "}")),
+            (Kind::Leave, _) => pair(&mut partners, &mut open, index, "Leave"),
+            (Kind::Sign, close @ (")" | "]" | "}")) => {
+                pair(&mut partners, &mut open, index, close);
+            }
+            _ => {}
+        }
+    }
+    partners
+}
+
+/// Pairs a closing bracket, over at most a few others that were never closed.
+fn pair(partners: &mut [usize], open: &mut Vec<(usize, &str)>, index: usize, close: &str) {
+    const MOST_UNCLOSED: usize = 4;
+    let found = open
+        .iter()
+        .rev()
+        .take(MOST_UNCLOSED)
+        .position(|(_, expected)| *expected == close);
+    if let Some(unclosed) = found {
+        open.truncate(open.len() - unclosed);
+        if let Some((partner, _)) = open.pop() {
+            partners[partner] = index;
+            partners[index] = partner;
+        }
+    }
+}

@@ -25,8 +25,50 @@ Run the same command again to update. With Homebrew: `brew install umpty/tap/env
 ## Usage
 
 ```sh
-envstray
+envstray check
 ```
+
+```
+Used, defined nowhere
+  DATABASE_URI  src/db.ts:3 (similar: DATABASE_URL)
+  STRIPE_KEY    src/hook.ts:2, src/pay.ts:1
+
+Missing from .env.example
+  REDIS_URI     src/queue.ts:2
+
+Defined, never used
+  OLD_FLAG      .env.example:2
+
+Defined twice
+  PORT          .env.example:3, .env.example:5
+```
+
+It exits with 1 when it finds something, so it fits in a pipeline as it is. No value of a variable is ever printed, and no file leaves your machine.
+
+To add the missing names to the example file, without values, or to make one:
+
+```sh
+envstray example --dry-run
+envstray example
+```
+
+More examples:
+
+```sh
+envstray check --only undefined --ignore 'LEGACY_*' apps/web
+envstray check --json
+envstray list --name 'STRIPE_*'
+```
+
+`envstray help check`, `help list` and `help example` describe every option, the JSON output and the exit codes. `envstray completions <shell>` prints a completion script and `envstray man` the manual page.
+
+### What it reads
+
+- Code in JavaScript, TypeScript, Python, Go, Rust, PHP, Ruby and shell, with the usual libraries and frameworks, and your own functions that read a variable by name. [docs/forms.md](docs/forms.md) shows every form that is recognized.
+- Env files by any usual name, also when git ignores them: `.env`, `.env.local`, `.env.example`, `env.sample`, `secrets.env.template`. [docs/env-files.md](docs/env-files.md) shows how it reads what the loaders do not agree on.
+- Docker Compose files and the workflows of GitHub, GitLab, Gitea and Forgejo.
+
+A variable with a fallback in the code is not reported, unless you ask for it with `--optional`. In a monorepo each part is held against the nearest example file above it.
 
 ## Development
 

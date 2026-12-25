@@ -1,0 +1,165 @@
+//! Rust, with the `env` attribute of clap.
+
+use super::tokens::Tokens;
+use super::{Facts, Need};
+
+pub(super) fn read(tokens: &Tokens<'_>, facts: &mut Facts) {
+    let imports_var = (0..tokens.len()).any(|at| {
+        let words = || {
+            (at + 1..at + 20)
+                .map(|at| tokens.text(at))
+                .take_while(|text| *text != ";")
+        };
+        tokens.text(at) == "use"
+            && words().any(|word| matches!(word, "env" | "dotenvy" | "dotenv"))
+            && words().any(|word| matches!(word, "var" | "var_os"))
+    });
+    for index in 0..tokens.len() {
+        // A build script prints `cargo:rustc-env=NAME=value`.
+        let text = tokens.literal(index).or_else(|| tokens.mixed(index));
+        let set = text.and_then(|text| text.split_once("rustc-env="));
+        if let Some((name, _)) = set.and_then(|(_, rest)| rest.split_once('=')) {
+            tokens.add_set(facts, name, index);
+        }
+        let Some(word) = tokens.word(index) else {
+            continue;
+        };
+        if matches!(word, "env" | "option_env") && tokens.are(index + 1, &["!", "("]) {
+            let need = if word == "env" {
+                Need::Required
+            } else {
+                Need::Optional
+            };
+            tokens.add_key(facts, index + 3, (index, index + 5), Some(need));
+            continue;
+        }
+        if word == "env" {
+            attribute(tokens, index, facts);
+        }
+        let Some(close) = tokens.partner(index + 1) else {
+            continue;
+        };
+        if tokens.text(index + 1) != "(" {
+            continue;
+        }
+        let key = index + 2;
+        let start = tokens.start_of_chain(index);
+        let module = start + 3 <= index;
+        let module = if module { tokens.text(index - 3) } else { "" };
+        match word {
+            "var" | "var_os"
+                if matches!(module, "env" | "dotenvy" | "dotenv")
+                    || module.is_empty() && start == index && imports_var =>
+            {
+                let need = need(tokens, start, close + 1);
+                tokens.add_key(facts, key, (start, close + 1), Some(need));
+            }
+            "set_var" => {
+                if let Some(name) = tokens.literal(key) {
+                    tokens.add_set(facts, name, index);
+                }
+            }
+            // `Command::env` has a second argument, the `env` of clap has not.
+            "env" if index > 0 && tokens.text(index - 1) == "." && close == key + 1 => {
+                if let Some(name) = tokens.literal(key) {
+                    tokens.add_read(facts, name, index, Need::Optional);
+                }
+            }
+            "prefixed" if module == "Env" => prefix(tokens, key, "", facts),
+            "with_prefix" if module == "Environment" => prefix(tokens, key, "_", facts),
+            "default" if module == "Environment" => facts.maps_fields = true,
+            _ => {}
+        }
+    }
+}
+
+fn prefix(tokens: &Tokens<'_>, key: usize, end: &str, facts: &mut Facts) {
+    if let Some(name) = tokens.literal(key) {
+        facts
+            .prefixes
+            .push(format!("{}{end}", name.to_ascii_uppercase()));
+    }
+    facts.maps_fields = true;
+}
+
+/// Follows the methods called on the result up to what a missing variable means.
+fn need(tokens: &Tokens<'_>, start: usize, end: usize) -> Need {
+    let mut at = end;
+    loop {
+        if tokens.text(at) == "?" {
+            return Need::Required;
+        }
+        if tokens.text(at) != "." {
+            break;
+        }
+        let method = tokens.text(at + 1);
+        match method {
+            "unwrap" | "expect" => return Need::Required,
+            "map" | "map_err" | "context" | "with_context" | "wrap_err" | "and_then" => {}
+            _ => return Need::Optional,
+        }
+        let Some(close) = tokens.partner(at + 2) else {
+            break;
+        };
+        at = close + 1;
+    }
+    match tokens.need(start, at) {
+        Need::Required => Need::Required,
+        _ => Need::Optional,
+    }
+}
+
+/// `#[arg(env = "NAME")]` and `#[arg(env)]` before a field.
+fn attribute(tokens: &Tokens<'_>, index: usize, facts: &mut Facts) {
+    const FAR: usize = 80;
+    let begin = index.saturating_sub(FAR);
+    let Some(hash) = (begin..index)
+        .rev()
+        .find(|at| tokens.are(*at, &["#", "["]))
+        .filter(|hash| {
+            matches!(tokens.text(hash + 2), "arg" | "clap" | "structopt")
+                && tokens.partner(hash + 1).is_some_and(|close| close > index)
+        })
+    else {
+        return;
+    };
+    let Some(close) = tokens.partner(hash + 1) else {
+        return;
+    };
+    // Over further attributes to `pub name: Type`.
+    let mut field = close + 1;
+    while tokens.are(field, &["#", "["]) {
+        let Some(close) = tokens.partner(field + 1) else {
+            return;
+        };
+        field = close + 1;
+    }
+    if tokens.text(field) == "pub" {
+        field += 1;
+        if tokens.text(field) == "("
+            && let Some(close) = tokens.partner(field)
+        {
+            field = close + 1;
+        }
+    }
+    let has_default = (hash..close).any(|at| {
+        matches!(
+            tokens.text(at),
+            "default_value" | "default_value_t" | "default_missing_value"
+        )
+    });
+    let is_optional = matches!(tokens.text(field + 2), "Option" | "bool" | "Vec");
+    let need = if has_default || is_optional {
+        Need::Optional
+    } else {
+        Need::Plain
+    };
+    if tokens.text(index + 1) == "=" {
+        if tokens.literal(index + 2).is_some() {
+            tokens.add_key(facts, index + 2, (index, index + 3), Some(need));
+        }
+    } else if matches!(tokens.text(index + 1), "," | ")") {
+        let name = tokens.text(field).to_ascii_uppercase();
+        tokens.add_read(facts, &name, index, need);
+    }
+}
