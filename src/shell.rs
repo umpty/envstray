@@ -133,7 +133,10 @@ impl<'a, L: Fn(usize) -> u32> Scanner<'a, L> {
                     let rest = &self.bytes[self.at + 1..];
                     let length = memchr::memchr(b'\'', rest);
                     self.at += length.map_or(1, |length| length + 2);
-                    self.next = Next::Argument;
+                    // `mapfile -d '' NAME`
+                    if self.next != Next::Name {
+                        self.next = Next::Argument;
+                    }
                 }
                 b'\n' => {
                     self.at += 1;

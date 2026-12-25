@@ -382,7 +382,9 @@ impl<'a> Reader<'a> {
         for (from, _) in tokens.arguments(index + 1) {
             let is_schema = tokens.text(from) == "{"
                 && (self.has_schema
-                    || self.has_only_loud_keys(from) && tokens.arguments(from).len() >= FEW);
+                    || self.has_only_loud_keys(from)
+                        && tokens.arguments(from).len() >= FEW
+                        && !self.has_objects(from));
             if !is_schema {
                 continue;
             }
@@ -409,6 +411,12 @@ impl<'a> Reader<'a> {
             && keys
                 .iter()
                 .all(|(from, _)| self.key(*from).is_some() || self.tokens.text(*from) == ".")
+    }
+
+    /// Whether a value in the object is an object again, which no variable is.
+    fn has_objects(&self, open: usize) -> bool {
+        let mut arguments = self.tokens.arguments(open).into_iter();
+        arguments.any(|(from, to)| (from..to).any(|at| self.tokens.text(at) == "object"))
     }
 
     fn keys(&self, open: usize, is_one_of_many: bool, facts: &mut Facts) {

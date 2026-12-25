@@ -71,6 +71,7 @@ pub(crate) struct Call {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Class {
     pub(crate) name: String,
+    /// With their modules, as `package.module.Name`.
     pub(crate) bases: Vec<String>,
     pub(crate) prefix: Option<String>,
     pub(crate) fields: Vec<Field>,

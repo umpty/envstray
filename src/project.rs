@@ -962,6 +962,46 @@ fn apply_laravel(files: &mut [FileFacts]) {
     }
 }
 
+/// The name of a file as a module: `a/b.py` is `a.b`, and `a/__init__.py` is `a`.
+fn module(path: &str) -> String {
+    let path = path.rsplit_once('.').map_or(path, |(before, _)| before);
+    let path = path.strip_suffix("/__init__").unwrap_or(path);
+    path.replace('/', ".")
+}
+
+/// The class that a name in the file `from` stands for. Many projects have
+/// several classes with a name such as `Config`.
+fn origin_of<'a>(
+    candidates: &'a [(usize, Class)],
+    modules: &[String],
+    from: usize,
+    module: &str,
+) -> Option<&'a (usize, Class)> {
+    if module.is_empty() {
+        let here = candidates.iter().find(|(index, _)| *index == from);
+        return here.or_else(|| candidates.first().filter(|_| candidates.len() == 1));
+    }
+    let inner = format!(".{module}.");
+    let fits = |(index, _): &&(usize, Class), is_exact: bool| {
+        let whole = format!(".{}.", modules[*index]);
+        if is_exact {
+            whole.ends_with(&inner)
+        } else {
+            whole.contains(&inner)
+        }
+    };
+    let common = |(index, _): &&(usize, Class)| {
+        let pairs = modules[*index].bytes().zip(modules[from].bytes());
+        pairs.take_while(|(one, other)| one == other).count()
+    };
+    let exact = candidates.iter().filter(|found| fits(found, true));
+    exact.max_by_key(common).or_else(|| {
+        // A package hands on what is in its modules.
+        let mut inside = candidates.iter().filter(|found| fits(found, false));
+        inside.next().filter(|_| inside.next().is_none())
+    })
+}
+
 /// Finds the classes that descend from `BaseSettings` of pydantic and turns
 /// their fields into names of variables.
 fn resolve_classes(files: &mut [FileFacts], prefixes: &mut BTreeSet<String>) {
@@ -975,18 +1015,24 @@ fn resolve_classes(files: &mut [FileFacts], prefixes: &mut BTreeSet<String>) {
                 .push((index, class));
         }
     }
-    let ancestors = |start: &Class| {
-        let mut seen = HashSet::from([start.name.clone()]);
-        let mut waiting = start.bases.clone();
+    let modules: Vec<String> = files.iter().map(|file| module(&file.path)).collect();
+    let ancestors = |start: (usize, &Class)| {
+        let mut seen = HashSet::from([(start.0, start.1.name.clone())]);
+        let waits = |(index, class): (usize, &Class)| {
+            let bases = class.bases.iter().cloned();
+            bases.map(|base| (index, base)).collect::<Vec<_>>()
+        };
+        let mut waiting = waits(start);
         let mut found = Vec::new();
         let mut is_settings = false;
-        while let Some(name) = waiting.pop() {
+        while let Some((from, base)) = waiting.pop() {
+            let (module, name) = base.rsplit_once('.').unwrap_or(("", &base));
             is_settings |= name == BASE;
-            if !seen.insert(name.clone()) {
-                continue;
-            }
-            for (index, class) in classes.get(&name).into_iter().flatten() {
-                waiting.extend(class.bases.iter().cloned());
+            let candidates = classes.get(name).map_or(&[][..], Vec::as_slice);
+            if let Some((index, class)) = origin_of(candidates, &modules, from, module)
+                && seen.insert((*index, class.name.clone()))
+            {
+                waiting.extend(waits((*index, class)));
                 found.push((*index, class));
             }
         }
@@ -999,7 +1045,7 @@ fn resolve_classes(files: &mut [FileFacts], prefixes: &mut BTreeSet<String>) {
     let mut reads: Vec<(usize, Read)> = Vec::new();
     for (index, class) in classes.values().flatten() {
         let start = class;
-        let (is_settings, inherited) = ancestors(class);
+        let (is_settings, inherited) = ancestors((*index, class));
         if !is_settings {
             continue;
         }

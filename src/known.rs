@@ -128,6 +128,7 @@ const PROVIDED: &[&str] = &[
     "VAR_DUMPER_SERVER",
     "ORACLE_HOME",
     "JAVA_HOME",
+    "LASTEXITCODE",
     "COMP_WORDS",
     "COMP_CWORD",
     "COMPREPLY",

@@ -274,6 +274,22 @@ impl<'a> Tokens<'a> {
         }
     }
 
+    /// Notes that a function tests whether the variable named by its parameter at
+    /// `at` is there.
+    pub(super) fn add_tested_parameter(&self, facts: &mut Facts, at: usize) {
+        let word = self.text(at);
+        if let Some((function, argument)) = self.parameter(at, word) {
+            facts.helpers.push(Helper {
+                function: function.name.to_owned(),
+                argument,
+                through: None,
+                has_fallback: has_fallback(function, argument),
+                passes_more: false,
+                need: Need::Optional,
+            });
+        }
+    }
+
     /// The end of a name that is put together, as in `` `${prefix}_KEY` `` and
     /// `prefix + "_KEY"`.
     fn ending(&self, key: usize) -> Option<&'a str> {
@@ -390,7 +406,7 @@ impl<'a> Tokens<'a> {
     /// in a branch is no more than a plain use.
     fn need_in_context(&self, at: usize, need: Need) -> Need {
         let is_conditional = need == Need::Strict && self.is_alternative(at)
-            || need > Need::Plain && self.is_in_branch(at);
+            || need > Need::Plain && (self.is_in_branch(at) || self.is_after_switch(at));
         if is_conditional { Need::Plain } else { need }
     }
 
@@ -427,15 +443,98 @@ impl<'a> Tokens<'a> {
                 }
             }
         };
-        // `ENV.fetch("A") if b` and `os.environ["A"] if b else c`
-        let is_after = || {
-            let around = self.bracket_around(at).and_then(|open| self.partner(open));
-            (at..around.unwrap_or(self.len()).min(at + NEAR))
-                .skip(1)
-                .take_while(|after| !self.is_line_start(*after))
-                .any(|after| matches!(self.text(after), "if" | "unless"))
+        is_before || self.has_word_operators() && self.has_condition_behind(at)
+    }
+
+    /// Whether `at` is the first part of `ENV.fetch("A") if b` or of
+    /// `os.environ["A"] if b else c`, also through brackets.
+    fn has_condition_behind(&self, at: usize) -> bool {
+        let mut around = self.bracket_around(at);
+        let mut next = at + 1;
+        for _ in 0..2 * NEAR {
+            // An argument that ends tells nothing about the call around it.
+            let is_end = around.is_some() && self.text(next) == ",";
+            if is_end || around.is_some_and(|open| self.partner(open) == Some(next)) {
+                let Some(open) = around else {
+                    return false;
+                };
+                next = self.partner(open).unwrap_or(self.len()) + 1;
+                around = self.bracket_around(open);
+                continue;
+            }
+            if next >= self.len() || around.is_none() && self.is_line_start(next) {
+                return false;
+            }
+            if matches!(self.text(next), "if" | "unless") {
+                return true;
+            }
+            next = self.partner(next).filter(|end| *end > next).unwrap_or(next) + 1;
+        }
+        false
+    }
+
+    /// Whether the function has left before the token at `index` in another mode,
+    /// as after `if (mode !== "s3") return`.
+    fn is_after_switch(&self, index: usize) -> bool {
+        const FAR: usize = 400;
+        /// Whether a condition compares something with a text or asks for a mode.
+        fn is_about_mode(tokens: &Tokens<'_>, from: usize, to: usize) -> bool {
+            (from..to).any(|at| {
+                let is_compared = ["==", "!="].iter().any(|sign| tokens.is_operator(at, sign))
+                    && (at + 2..at + 4)
+                        .any(|at| tokens.literal(at).is_some_and(|text| !text.is_empty()));
+                is_compared || tokens.text(at).to_ascii_lowercase().contains("enabled")
+            })
+        }
+        let returns = |from: usize, to: usize| {
+            (from..to.min(from + NEAR)).any(|at| self.text(at) == "return")
         };
-        is_before || self.has_word_operators() && is_after()
+        if self.has_word_operators() {
+            let after = self.lines.partition_point(|line| line.start <= index);
+            let Some(own) = after.checked_sub(1) else {
+                return false;
+            };
+            return (own.saturating_sub(NEAR)..own)
+                .filter(|line| self.lines[*line].parent == self.lines[own].parent)
+                .any(|line| {
+                    let end = |line: usize| {
+                        self.lines
+                            .get(line + 1)
+                            .map_or(self.len(), |next| next.start)
+                    };
+                    let (start, stop) = (self.lines[line].start, end(line));
+                    let is_left = match self.text(start) {
+                        "if" | "unless" => returns(stop, end(line + 1)),
+                        "return" => {
+                            (start..stop).any(|at| matches!(self.text(at), "if" | "unless"))
+                        }
+                        _ => false,
+                    };
+                    is_left && is_about_mode(self, start, stop)
+                });
+        }
+        let begin = self.bracket_around(index).unwrap_or_default();
+        let mut at = index;
+        while at > begin + 1 && at + FAR > index {
+            at -= 1;
+            let open = self.partner(at).filter(|open| *open < at);
+            // The condition before `{ return }` or `return`.
+            let condition = match (self.text(at), open) {
+                ("}", Some(open)) if returns(open, at) => open.checked_sub(1),
+                ("return", _) => at.checked_sub(1),
+                _ => None,
+            };
+            let start = condition.and_then(|end| self.partner(end));
+            if let (Some(start), Some(end)) = (start, condition)
+                && start > 0
+                && self.text(start - 1) == "if"
+                && is_about_mode(self, start, end)
+            {
+                return true;
+            }
+            at = open.unwrap_or(at);
+        }
+        false
     }
 
     /// Where the statement around `index` begins, or a place not too far before.

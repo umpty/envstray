@@ -242,6 +242,7 @@ fn a_run_waits_for_another_program_with_the_lock() {
     use std::time::Duration;
     let tree = Tree::new(&[("a.js", CODE), (".env.example", "OTHER=\n")]);
     let mut file = fs::OpenOptions::new()
+        .read(true)
         .append(true)
         .open(tree.path(".env.example"))
         .unwrap();

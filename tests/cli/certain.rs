@@ -124,6 +124,46 @@ const READS: &[(&str, &str, bool)] = &[
         "class S(BaseSettings):\n    key: str\ns = S(other=1)",
         true,
     ),
+    (
+        "a.ts",
+        "function a() {\n  if (process.env.EXPORT_MODE !== 'on') {\n    return undefined\n  }\n  const key = process.env.KEY\n  if (!key) { throw new Error('no key') }\n}",
+        false,
+    ),
+    (
+        "a.ts",
+        "function a() {\n  if (mode === 'local') return 1\n  const key = process.env.KEY\n  if (!key) { throw new Error('no key') }\n}",
+        false,
+    ),
+    (
+        "a.ts",
+        "function a() {\n  if (cached) { return cached }\n  const key = process.env.KEY\n  if (!key) { throw new Error('no key') }\n}",
+        true,
+    ),
+    (
+        "a.py",
+        "import os\ndef a(mode):\n    if mode == 'local':\n        return 1\n    return os.environ['KEY']",
+        false,
+    ),
+    (
+        "a.py",
+        "import os\ndef a(old):\n    if old:\n        return old\n    return os.environ['KEY']",
+        true,
+    ),
+    (
+        "a.rb",
+        "def a\n  return unless mode == 'on'\n  ENV.fetch('KEY')\nend",
+        false,
+    ),
+    (
+        "a.py",
+        "import os\na = (\n    Path(os.environ['KEY'])\n    if on\n    else 1\n)",
+        false,
+    ),
+    (
+        "a.py",
+        "import os\na = f(\n    os.environ['KEY'],\n    1,\n)\nif on:\n    pass",
+        true,
+    ),
     ("a.go", "package a\nvar a = os.Getenv(\"KEY\")", false),
     ("a.rs", "fn a() { env::var(\"KEY\").unwrap(); }", true),
     (
@@ -168,6 +208,36 @@ fn only_what_stops_the_program_is_certain() {
         let mut found = tree.certain(&[]);
         found.retain(|finding| finding == "undefined KEY");
         assert_eq!(found, expected, "{path}\n{code}");
+    }
+}
+
+#[test]
+fn a_class_is_for_settings_only_through_its_own_base() {
+    let settings =
+        "from pydantic_settings import BaseSettings\nclass Config(BaseSettings):\n    key: str\n";
+    let other = "class Config:\n    pass\n";
+    for (import, base, expected) in [
+        ("from app.settings import Config", "Config", true),
+        ("from app import settings", "settings.Config", true),
+        ("import app.settings as s", "s.Config", true),
+        ("from .settings import Config as C", "C", true),
+        ("from app.other import Config", "Config", false),
+        ("from app import other", "other.Config", false),
+        ("from elsewhere import Config", "Config", false),
+        ("", "Config", false),
+    ] {
+        let code = format!("{import}\nclass Source(\n    {base}\n):\n    site_id: str\n");
+        let tree = Tree::new(&[
+            ("app/settings.py", settings),
+            ("app/other.py", other),
+            ("app/main.py", &code),
+        ]);
+        let expected: &[&str] = if expected {
+            &["undefined KEY", "undefined SITE_ID"]
+        } else {
+            &["undefined KEY"]
+        };
+        assert_eq!(tree.certain(&[]), expected, "{code}");
     }
 }
 
@@ -478,4 +548,26 @@ fn defaults_that_a_program_loads_are_no_example() {
         "added API_KEY to .env.example\n"
     );
     assert_eq!(tree.read(".env.defaults"), "API_HOST=localhost\n");
+}
+
+#[test]
+fn what_only_looks_like_a_variable_is_left_alone() {
+    let helper = "import os\ndef maybe(name, default=None):\n    if name in os.environ:\n        return os.environ[name]\n    return default\nmaybe('API_KEY')\n";
+    let nested =
+        "const types = z.object({ DATE: z.object({}), URL: z.object({}), USER: z.object({}) })\n";
+    let list = "mapfile -d '' FILES < <(find .)\nrun \"${FILES[@]}\"\n";
+    let power = "jobs:\n  a:\n    steps:\n      - run: |\n          $env:A\n          if ($LASTEXITCODE -ne 0) { exit }\n";
+    for (path, content) in [
+        ("a.py", helper),
+        ("a.ts", nested),
+        ("a.sh", list),
+        (".github/workflows/a.yml", power),
+        (".github/workflows/a.yml", &power.replace("$env:A", "b")),
+    ] {
+        assert_eq!(
+            Tree::new(&[(path, content)]).findings(&[]),
+            [""; 0],
+            "{content}"
+        );
+    }
 }
