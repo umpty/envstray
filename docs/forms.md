@@ -7,7 +7,7 @@ A use counts as one of two kinds:
 - **Needed**: the code takes the value as it is, or stops without it. `check` reports it when nothing defines it.
 - **With a fallback**: the code has a default or tests whether the variable is there. `check` counts it, and reports it with `--optional`. One test in a file covers every use of that variable in the same file.
 
-Comments and the text inside strings never count as a use. Code in tests and examples (`tests/`, `e2e/`, `examples/`, `docs/`, `*.test.ts`, `*_test.go` and the like) shows that a variable is used, but does not make it needed.
+Comments and the text inside strings never count as a use. Code in tests and examples (`tests/`, `e2e/`, `examples/`, `docs/`, `*.test.ts`, `*_test.go`, `#[cfg(test)]` and the like) shows that a variable is used, but does not make it needed.
 
 ## JavaScript and TypeScript
 
@@ -96,7 +96,33 @@ const isOn = !!process.env.KEY;
 
 const url = process.env.KEY ? "a" : "b";
 
+function start(key = process.env.KEY) { if (key === undefined) return; if (key === "a") throw new Error(); }
+
+function start(key: string | undefined = process.env.KEY) { return key?.trim(); }
+
+switch (process.env.KEY) { default: connect(); }
+
+const isOn = parseBoolean(process.env.KEY);
+
+const limit = positive(process.env.KEY, DEFAULT_LIMIT);
+
+const limit = parseLimit(process.env.KEY, 15);
+
+const env = cleanEnv(process.env, { ...(isCloud && { KEY: str() }) });
+
+const port = Number.parseInt(process.env.KEY, 10) || 3000;
+
+const flag = (value) => z.string().default(value);
+const env = z.object({ KEY: flag("1") }).parse(process.env);
+
+const env = z.object({ KEY: flag(true).describe("a flag") }).parse(process.env);
+
 const { KEY = "none" } = process.env;
+
+const { KEY: _, ...rest } = process.env;
+
+const { KEY } = process.env;
+if (KEY) connect(KEY);
 
 const key = process.env.KEY;
 if (key) connect(key);
@@ -111,6 +137,8 @@ function setting(name: string, fallback?: string) { return process.env[name] ?? 
 connect(setting("KEY", "none"));
 
 configService.get("KEY", "none");
+
+program.addOption(new Option("--key <key>").env("KEY"));
 
 class Settings { @IsString() ONE: string; TWO: string; KEY: string = "none"; }
 new Settings(process.env);
@@ -128,7 +156,7 @@ spawn("run", { env: { ...process.env, KEY: "1" } });
 
 In `.html` files `%VITE_KEY%`, `%REACT_APP_KEY%` and `%PUBLIC_KEY%` count as a use.
 
-An object with at least three keys that are all in capitals, inside `z.object`, `Joi.object` or a similar call, is taken for a schema of the environment, also when it is checked in another file. So is a class with at least three fields in capitals, as NestJS projects have. A name that a schema makes optional is optional for all of the JavaScript.
+An object with at least three keys that are all in capitals, inside `z.object`, `Joi.object` or a similar call, is taken for a schema of the environment, also when it is checked in another file. So is a class with at least three fields in capitals when its name has `Env`, `Config` or `Settings` in it or its fields have checks such as `@IsString()`. A name that a schema makes optional is optional for all of the JavaScript.
 
 A file with a line of more than 5000 characters is taken for the output of a bundler. It counts as a mention of a name, not as a use.
 
@@ -227,6 +255,16 @@ if key := os.getenv("KEY"):
     connect(key)
 
 import os
+def start():
+    if not (key := os.getenv("KEY")):
+        return
+
+import os
+def find():
+    path = os.environ.get("KEY")
+    return Path(path) if path else None
+
+import os
 is_on = os.getenv("KEY") == "1"
 
 import os
@@ -310,6 +348,9 @@ if key := os.Getenv("KEY"); key != "" { connect(key) }
 
 key := cmp.Or(os.Getenv("KEY"), "none")
 
+key := os.Getenv("KEY")
+switch key { default: connect() }
+
 key, ok := os.LookupEnv("KEY")
 
 func setting(name, fallback string) string { return os.Getenv(name) + fallback }
@@ -322,6 +363,8 @@ type Config struct { Key string `env:"KEY"` }
 flag := cli.StringFlag{Name: "key", EnvVars: []string{"KEY"}}
 
 flag := cli.StringFlag{Name: "key", Sources: cli.EnvVars("KEY")}
+
+flag := cli.StringFlag{Name: "key", Sources: cli.NewValueSourceChain(cli.EnvVar("KEY"))}
 
 viper.BindEnv("key", "KEY")
 ```
@@ -378,6 +421,10 @@ if let Ok(key) = env::var("KEY") { connect(key) }
 
 let key = option_env!("KEY");
 
+fn find() -> Option<String> { let key = env::var("KEY").ok()?; Some(key) }
+
+fn find() -> Option<OsString> { Some(env::var_os("KEY")?) }
+
 struct Args { #[arg(env = "KEY", default_value = "none")] key: String }
 
 struct Args { #[arg(env = "KEY")] key: Option<String> }
@@ -398,7 +445,7 @@ println!("cargo:rustc-env=KEY={value}");
 
 ## PHP
 
-Files ending in `.php`, `.phtml` and `.inc`, Blade templates, and scripts that start with `#!` and run in PHP. In the configuration of Symfony, `%env(KEY)%` and `%env(int:KEY)%`.
+Files ending in `.php`, `.phtml` and `.inc`, Blade templates, and scripts that start with `#!` and run in PHP. In the configuration of Symfony, `%env(KEY)%` and `%env(int:KEY)%`. In a Blade template, the code between `{{` and `}}`, `{!!` and `!!}`, `@php` and `@endphp`, and after `@if`, `@elseif` and `@unless`.
 
 Needed:
 
@@ -424,6 +471,8 @@ connect(setting('KEY'));
 With a fallback:
 
 ```php
+<?php connect(default_when_empty(getenv('KEY'), true));
+
 <?php return ['key' => env('KEY', 'none')];
 
 <?php connect(getenv('KEY') ?: 'none');
@@ -431,6 +480,10 @@ With a fallback:
 <?php connect($_ENV['KEY'] ?? 'none');
 
 <?php if (isset($_ENV['KEY'])) { connect($_ENV['KEY']); }
+
+<?php if ($key = getenv('KEY')) { connect($key); }
+
+<?php if (getenv('OTHER')) { } elseif (getenv('KEY')) { connect(getenv('KEY')); }
 
 <?php connect($_SERVER['KEY']);
 ```
@@ -483,6 +536,16 @@ connect(ENV["KEY"]) if ENV["KEY"]
 connect(ENV["KEY"].presence)
 
 connect if ENV.key?("KEY")
+
+connect(key) if (key = ENV["KEY"]).present?
+
+def find(place)
+  place == :a ? one : other
+  key = ENV["KEY"]
+  return nil unless key.present?
+end
+
+is_on = %w[yes true].include?(ENV["KEY"])
 
 ENV.values_at("KEY", "OTHER")
 ```
@@ -549,7 +612,7 @@ for KEY in a b; do echo; done
 
 ## Docker Compose
 
-Files called `compose*.yml`, `docker-compose*.yml` and the same with `.yaml`. The keys below `environment` of a service are definitions, also those merged in with `<<`. `KEY: ${KEY}`, `KEY:` and `- KEY` only hand a variable on.
+Files called `compose*.yml`, `docker-compose*.yml` and the same with `.yaml`, and any other YAML file with `services` that have an `image` or a `build`. The keys below `environment` of a service are definitions, also those merged in with `<<`. `KEY: ${KEY}`, `KEY:` and `- KEY` only hand a variable on. Files below a directory called `templates`, `template` or `blueprints` are a collection for others, so nothing they use is reported.
 
 Needed:
 
@@ -654,8 +717,9 @@ jobs:
 
 ## What is not recognized
 
-- A name that is put together when the code runs, as in `process.env["APP_" + name]`. The place is listed with `--verbose`, and every variable that begins with `APP_` counts as used.
-- A default that is applied in another function than the one that reads the variable, as in `parse(os.Getenv("KEY"))`. The use counts as needed.
+- A name that is put together when the code runs, as in `process.env["APP_" + name]`. The place is listed with `--verbose`, and every variable that begins with `APP_` counts as used. So does `SHOP_KEY` when the code has `prefix + "_KEY"` and, anywhere, `"SHOP"`.
+- What another function does with an empty value, as in `connect(os.Getenv("KEY"))`. The use counts as needed, unless the name of the function or its other arguments show a default, as in `parsePort(value, 80)` and `limit(value, DEFAULT_LIMIT)`.
+- A name that ends in `_FILE` never counts as needed when the code also uses the name without it: `KEY_FILE` is the other way to give `KEY`.
 - Names in small letters are listed but never reported as undefined: bundlers put their own into `process.env`.
 - Other languages, such as Java, C# and Elixir. Their files are searched for the names of defined variables, so nothing that they use is reported as unused.
 

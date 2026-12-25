@@ -58,8 +58,18 @@ pub(crate) fn content(path: &Path) -> io::Result<Content> {
 }
 
 pub(crate) fn kind_of(path: &str, source: &Source) -> Kind {
-    let first = source.text().lines().next().unwrap_or_default();
-    kind::of(path, first)
+    let text = source.text();
+    let kind = kind::of(path, text.lines().next().unwrap_or_default());
+    let is_yaml = matches!(kind::extension(path), "yml" | "yaml");
+    let has_services = || text.starts_with("services:") || text.contains("\nservices:\n");
+    let has_programs = || text.contains("    image:") || text.contains("    build:");
+    // A pipeline of Woodpecker has services next to its steps.
+    let has_steps = || text.starts_with("steps:") || text.contains("\nsteps:\n");
+    // Compose takes a file of any name with `--file`.
+    if kind == Kind::Other && is_yaml && has_services() && has_programs() && !has_steps() {
+        return Kind::Compose;
+    }
+    kind
 }
 
 /// Reads the file at `path` below `root`.
@@ -111,6 +121,9 @@ impl FileFacts {
                 read::read(language, source, 0, text.len(), &mut self.facts);
             }
             Kind::Template(language) => {
+                if language == Language::Php {
+                    symfony(source, &mut self.facts);
+                }
                 for (from, to) in code_regions(language, text) {
                     read::read(language, source, from, to, &mut self.facts);
                 }
@@ -193,33 +206,59 @@ impl FileFacts {
 
 /// Where the code is in a file that is mostly text.
 pub(crate) fn code_regions(language: Language, text: &str) -> Vec<(usize, usize)> {
-    let marks: &[(&str, &str)] = if language == Language::Php {
-        &[("<?php", "?>"), ("<?=", "?>"), ("{{", "}}"), ("{!!", "!!}")]
+    // What announces code, how much of that is not code yet, and what ends it.
+    let marks: &[(&str, usize, &str)] = if language == Language::Php {
+        &[
+            ("<?php", 5, "?>"),
+            ("<?=", 3, "?>"),
+            ("{{", 2, "}}"),
+            ("{!!", 3, "!!}"),
+            ("@php", 4, "@endphp"),
+            ("@if", 1, "\n"),
+            ("@elseif", 1, "\n"),
+            ("@unless", 1, "\n"),
+        ]
     } else {
-        &[("<%", "%>")]
+        &[("<%", 2, "%>")]
     };
+    let find = |from: usize, what: &str| {
+        let found = memchr::memmem::find(&text.as_bytes()[from..], what.as_bytes());
+        found.map(|found| from + found)
+    };
+    let mut next: Vec<Option<usize>> = marks.iter().map(|(open, ..)| find(0, open)).collect();
     let mut regions = Vec::new();
-    let mut at = 0;
-    while let Some((start, close)) = marks
+    while let Some((at, which)) = next
         .iter()
-        .filter_map(|(open, close)| {
-            let found = memchr::memmem::find(&text.as_bytes()[at..], open.as_bytes())?;
-            Some((at + found + open.len(), *close))
-        })
-        .min_by_key(|(start, _)| *start)
+        .enumerate()
+        .filter_map(|(which, at)| at.map(|at| (at, which)))
+        .min()
     {
-        let end = memchr::memmem::find(&text.as_bytes()[start..], close.as_bytes())
-            .map_or(text.len(), |length| start + length);
-        // `<%# comment %>`, and a comment of the file around it.
-        let line = memchr::memrchr(b'\n', &text.as_bytes()[..start]).map_or(0, |at| at + 1);
-        let is_comment = text[start..].starts_with('#')
-            || language == Language::Ruby && text[line..start].trim_start().starts_with('#');
+        let (_, skipped, close) = marks[which];
+        let start = at + skipped;
+        let end = find(start, close).unwrap_or(text.len());
+        // `<%# comment %>`, `<%%` that stands for a `<%` in the output, and a
+        // comment of the file around it.
+        let is_comment = text[start..].starts_with(['#', '%'])
+            || language == Language::Ruby && is_after_hash(text, at);
         if !is_comment {
             regions.push((start, end));
         }
-        at = (end + close.len()).min(text.len());
+        let after = (end + close.len()).min(text.len());
+        for (at, (open, ..)) in next.iter_mut().zip(marks) {
+            if at.is_some_and(|at| at < after) {
+                *at = find(after, open);
+            }
+        }
     }
     regions
+}
+
+/// Whether the line begins with a `#`, not too far before `at`.
+fn is_after_hash(text: &str, at: usize) -> bool {
+    const FAR: usize = 500;
+    let before = &text.as_bytes()[at.saturating_sub(FAR)..at];
+    let line = memchr::memrchr(b'\n', before).map_or(before, |end| &before[end + 1..]);
+    line.trim_ascii_start().starts_with(b"#")
 }
 
 /// Finds `%env(int:NAME)%` in the configuration of Symfony.

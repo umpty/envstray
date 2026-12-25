@@ -21,6 +21,9 @@ pub(super) fn read(tokens: &Tokens<'_>, facts: &mut Facts) {
         if let Some((name, _)) = set.and_then(|(_, rest)| rest.split_once('=')) {
             tokens.add_set(facts, name, index);
         }
+        if tokens.are(index, &["#", "["]) {
+            test(tokens, index, facts);
+        }
         let Some(word) = tokens.word(index) else {
             continue;
         };
@@ -73,6 +76,21 @@ pub(super) fn read(tokens: &Tokens<'_>, facts: &mut Facts) {
     }
 }
 
+/// Notes the lines of `#[cfg(test)] mod tests { ... }` and `#[test] fn ...`.
+fn test(tokens: &Tokens<'_>, hash: usize, facts: &mut Facts) {
+    const FAR: usize = 60;
+    let Some(close) = tokens.partner(hash + 1) else {
+        return;
+    };
+    let is_test = (hash..close).any(|at| matches!(tokens.text(at), "test" | "bench"))
+        && !(hash..close).any(|at| tokens.text(at) == "not");
+    let open = (close..close + FAR).find(|at| matches!(tokens.text(*at), "{" | ";"));
+    let end = open.and_then(|open| tokens.partner(open));
+    if let Some(end) = end.filter(|_| is_test) {
+        facts.tests.push((tokens.line(hash), tokens.line(end)));
+    }
+}
+
 fn prefix(tokens: &Tokens<'_>, key: usize, end: &str, facts: &mut Facts) {
     if let Some(name) = tokens.literal(key) {
         facts
@@ -87,7 +105,11 @@ fn need(tokens: &Tokens<'_>, start: usize, end: usize) -> Need {
     let mut at = end;
     loop {
         if tokens.text(at) == "?" {
-            return Need::Required;
+            return if tokens.is_in_optional_function(start) {
+                Need::Optional
+            } else {
+                Need::Required
+            };
         }
         if tokens.text(at) != "." {
             break;
@@ -106,6 +128,21 @@ fn need(tokens: &Tokens<'_>, start: usize, end: usize) -> Need {
     match tokens.need(start, at) {
         Need::Required => Need::Required,
         _ => Need::Optional,
+    }
+}
+
+/// What the caller of a function that reads a variable does with the result. The
+/// function may return the value itself, which then counts as needed.
+pub(super) fn need_of_call(tokens: &Tokens<'_>, start: usize, end: usize) -> Need {
+    let is_result = matches!(tokens.text(end), "." | "?")
+        || (start.saturating_sub(12)..start)
+            .rev()
+            .take_while(|at| !matches!(tokens.text(*at), ";" | "{" | "}"))
+            .any(|at| matches!(tokens.text(at), "Ok" | "Some" | "Err" | "match"));
+    if is_result {
+        need(tokens, start, end)
+    } else {
+        tokens.need(start, end)
     }
 }
 

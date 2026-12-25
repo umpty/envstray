@@ -2,7 +2,7 @@
 //! happens to a value that was read.
 
 use super::{Call, Facts, Helper, Need, Read, Set, is_loud_name, is_name};
-use crate::lexer::{Kind, Language, Token};
+use crate::lexer::{Kind, Language, Token, is_word};
 use crate::source::Source;
 
 /// The tokens of a file, with the partner of each bracket.
@@ -45,6 +45,10 @@ const NONE: usize = usize::MAX;
 /// How far to look for the `if` around a value, and into its body.
 const NEAR: usize = 40;
 const CLOSE_BY: usize = 14;
+/// Methods that say whether there is a value.
+const ASKS: [&str; 7] = [
+    "present", "blank", "nil", "presence", "is_empty", "is_none", "is_some",
+];
 /// How far a local name is followed.
 const FUNCTION: usize = 250;
 
@@ -237,12 +241,32 @@ impl<'a> Tokens<'a> {
             }
             Key::Computed(beginning) => {
                 facts.computed.push(self.line(key));
+                if let Some(ending) = self.ending(key) {
+                    facts.endings.push(ending.to_owned());
+                }
                 if is_name(beginning) {
                     facts.prefixes.push(beginning.to_owned());
                 }
             }
             Key::Other => {}
         }
+    }
+
+    /// The end of a name that is put together, as in `` `${prefix}_KEY` `` and
+    /// `prefix + "_KEY"`.
+    fn ending(&self, key: usize) -> Option<&'a str> {
+        let ending = if self.mixed(key).is_some() {
+            let after = self.list.get(self.partner(key + 1)?)?.end;
+            let rest = self.source.text().get(after..)?;
+            let length = rest.bytes().take_while(|byte| is_word(*byte)).count();
+            &rest[..length]
+        } else {
+            (key + 1..key + 6).find_map(|at| {
+                let is_added = matches!(self.text(at - 1), "+" | ".");
+                self.literal(at).filter(|_| is_added)
+            })?
+        };
+        (is_loud_name(ending) && ending.starts_with('_')).then_some(ending)
     }
 
     fn key(&self, index: usize) -> Key<'a> {
@@ -279,6 +303,17 @@ impl<'a> Tokens<'a> {
             Kind::Sign if matches!(token.text, "&" | "*") => self.key(index + 1),
             _ => Key::Other,
         }
+    }
+
+    /// Whether the function around `index` returns nothing when it has nothing.
+    pub(super) fn is_in_optional_function(&self, index: usize) -> bool {
+        let after = self
+            .functions
+            .partition_point(|function| function.body <= index);
+        let mut around = self.functions[..after].iter().rev().take(NEAR);
+        around
+            .find(|function| function.end > index)
+            .is_some_and(|function| function.is_optional)
     }
 
     /// The function around `index` that has `word` as a parameter.
@@ -321,6 +356,13 @@ impl<'a> Tokens<'a> {
             {
                 end = close;
             }
+            // `limit(\n value,\n)`
+            if self.text(end) == "," && self.text(end + 1) == ")" {
+                end += 1;
+            }
+            if !is_tested && self.has_other_argument(start, end) {
+                is_tested = true;
+            }
             if is_tested || start == 0 || self.text(start - 1) != "(" || self.text(end) != ")" {
                 break;
             }
@@ -330,8 +372,10 @@ impl<'a> Tokens<'a> {
             is_tested = match word {
                 Some(
                     "isset" | "empty" | "Boolean" | "bool" | "defined" | "strlen" | "len" | "if"
-                    | "elif" | "elsif" | "unless" | "while",
+                    | "elif" | "elsif" | "elseif" | "unless" | "while" | "switch",
                 ) => true,
+                // `parseLimit(value)` and `is_true(value)` handle any value.
+                Some(word) if handles_nothing(word) => true,
                 Some(word) if !matches!(word, "return" | "echo" | "print" | "and" | "or") => {
                     start = self.start_of_chain(start - 1);
                     self.is_tested(start, end)
@@ -341,6 +385,59 @@ impl<'a> Tokens<'a> {
         }
         let need = is_tested.then(|| self.guard(start, end).unwrap_or(Need::Optional));
         (need, start, end)
+    }
+
+    /// Whether the value goes into a call together with a default, or into one
+    /// whose result has one: `limit(value, DEFAULT)`, `parseInt(value, 10) || 1`.
+    fn has_other_argument(&self, start: usize, end: usize) -> bool {
+        let Some(open) = start.checked_sub(1).filter(|open| self.text(*open) == "(") else {
+            return false;
+        };
+        // `list.include?(value)` works for any value.
+        let mut function = open.wrapping_sub(1);
+        if self.text(function) == "?" {
+            function = function.wrapping_sub(1);
+        }
+        if matches!(
+            self.text(function),
+            "include" | "includes" | "contains" | "Contains" | "in_array" | "EqualFold"
+        ) {
+            return true;
+        }
+        if self.text(end) != "," {
+            return false;
+        }
+        let close = self.partner(open).unwrap_or(end);
+        let name = self.text(function).to_ascii_lowercase();
+        // `default_when_empty(value, true)`
+        if name.contains("default") || name.contains("fallback") {
+            return true;
+        }
+        // `parsePort(value, 3000)`
+        let converts = {
+            let is_known = matches!(name.as_str(), "parseint" | "parsefloat" | "strconv");
+            !is_known
+                && [
+                    "parse", "int", "num", "bool", "env", "value", "limit", "list",
+                ]
+                .iter()
+                .any(|part| name.contains(part))
+        };
+        let is_plain = self.literal(end + 1).is_some()
+            || self
+                .word(end + 1)
+                .is_some_and(|word| word.starts_with(|first: char| first.is_ascii_digit()));
+        if converts && is_plain && matches!(self.text(end + 2), ")" | ",") {
+            return true;
+        }
+        let has_default = (end..close.min(end + CLOSE_BY)).any(|at| {
+            let text = self.text(at).to_ascii_lowercase();
+            text.contains("default") || text.contains("fallback")
+        });
+        has_default
+            || ["||", "??"]
+                .iter()
+                .any(|operator| self.is_operator(close + 1, operator))
     }
 
     fn has_word_operators(&self) -> bool {
@@ -364,6 +461,7 @@ impl<'a> Tokens<'a> {
         let after = ["??", "||", "&&", "==", "!=", "?", "=~", "&."];
         if after.iter().any(|operator| self.is_operator(end, operator))
             || self.has_word_operators() && self.is_word_operator(end)
+            || self.language == Language::Php && matches!(self.text(end), "and" | "or")
         {
             return true;
         }
@@ -384,6 +482,9 @@ impl<'a> Tokens<'a> {
                     | "not"
                     | "and"
                     | "or"
+                    | "switch"
+                    | "case"
+                    | "match"
                     | "typeof"
             )
     }
@@ -399,7 +500,12 @@ impl<'a> Tokens<'a> {
                 let is_end = self.text(*at) == ";" && self.language != Language::Go;
                 !is_end && !matches!(self.text(*at), "{" | "}")
             })
-            .find(|at| matches!(self.text(*at), "if" | "unless" | "elif" | "elsif"))?;
+            .find(|at| {
+                matches!(
+                    self.text(*at),
+                    "if" | "unless" | "elif" | "elsif" | "elseif"
+                )
+            })?;
         let is_unless = self.text(condition) == "unless";
         if !is_unless && !self.is_absence_test(start, end) {
             return None;
@@ -446,25 +552,38 @@ impl<'a> Tokens<'a> {
             || self.are(end, &[".", "nil"])
     }
 
-    /// Whether the program stops in the body that comes after a condition.
+    /// Whether the program stops in the body that comes after a condition, which
+    /// goes on after `end`.
     pub(super) fn stops_after(&self, end: usize) -> bool {
+        // The bracket around the condition, a brace or a colon ends it.
         let mut body = end;
-        while body < end + NEAR
-            && !matches!(self.text(body), "{" | ":" | "throw" | "raise" | "exit")
-        {
+        while body < end + NEAR && !matches!(self.text(body), "{" | ":" | ")") {
             body += 1;
         }
-        // In Python and Ruby a new line begins the body.
-        (body..body + CLOSE_BY).any(|at| {
+        while matches!(self.text(body), ")" | "{" | ":") {
+            body += 1;
+        }
+        let is_block = self.text(body.saturating_sub(1)) == "{";
+        let block = self.partner(body.saturating_sub(1)).filter(|_| is_block);
+        let last = block.unwrap_or(usize::MAX).min(body + CLOSE_BY);
+        for at in body..last {
             let text = self.text(at);
-            matches!(
+            // Without braces the body is one statement.
+            if !is_block && !self.has_word_operators() && text == ";" {
+                return false;
+            }
+            let is_stop = matches!(
                 text,
-                "throw" | "raise" | "panic" | "exit" | "die" | "abort" | "Exit" | "abort_if"
+                "throw" | "raise" | "panic" | "exit" | "die" | "abort" | "Exit"
             ) || text.starts_with("fatal")
                 || text.starts_with("Fatal")
                 || text == "New" && self.text(at.saturating_sub(2)) == "errors"
-                || text == "Errorf" && self.text(at.saturating_sub(2)) == "fmt"
-        })
+                || text == "Errorf" && self.text(at.saturating_sub(2)) == "fmt";
+            if is_stop {
+                return true;
+            }
+        }
+        false
     }
 
     /// Follows the name that the value is given to, up to the first test of it:
@@ -475,23 +594,54 @@ impl<'a> Tokens<'a> {
             return None;
         }
         let mut target = equal.checked_sub(1)?;
-        while matches!(self.text(target), ":" | "string" | "String") {
+        if self.text(target) == ":" {
             target = target.checked_sub(1)?;
+        } else if matches!(
+            self.language,
+            Language::JavaScript | Language::Rust | Language::Python
+        ) {
+            // `name: string | undefined = value`
+            let is_one_line = self.language == Language::Python;
+            let typed = (target.saturating_sub(CLOSE_BY)..target)
+                .rev()
+                .take_while(|at| !(is_one_line && self.is_line_start(at + 1)))
+                .take_while(|at| !matches!(self.text(*at), ";" | "," | "(" | "{" | "}" | "="))
+                .find(|at| self.text(*at) == ":");
+            if let Some(colon) = typed {
+                target = colon.checked_sub(1)?;
+            }
         }
         let name = self.word(target)?;
+        // `(key = ENV["KEY"]).present?`, and `if ($key = getenv("KEY"))` in PHP
+        if target > 0 && self.text(target - 1) == "(" && self.text(end) == ")" {
+            let is_asked = self.text(end + 1) == "." && ASKS.contains(&self.text(end + 2));
+            let is_condition = target > 1
+                && matches!(
+                    self.text(target - 2),
+                    "if" | "while" | "elseif" | "not" | "elif"
+                );
+            if is_asked || is_condition {
+                return Some(Need::Optional);
+            }
+        }
         if target > 0 && matches!(self.text(target - 1), "if" | "elif" | "while") {
             // `if v := os.getenv("X"):` in Python. Go goes on with a condition.
             if self.text(end) != ";" {
                 return Some(Need::Optional);
             }
         }
+        self.need_of_name(name, end)
+    }
+
+    /// What the first test of `name` after `from` says about it.
+    pub(super) fn need_of_name(&self, name: &str, from: usize) -> Option<Need> {
         // A constant of the file can be tested anywhere, a local name nearby.
         let far = if is_loud_name(name) {
             self.len()
         } else {
-            self.len().min(end + FUNCTION)
+            self.len().min(from + FUNCTION)
         };
-        for at in end..far {
+        for at in from..far {
             if self.word(at) != Some(name) || at > 0 && self.text(at - 1) == "." {
                 continue;
             }
@@ -499,11 +649,7 @@ impl<'a> Tokens<'a> {
             if self.text(after) == "=" && self.text(after + 1) != "=" && !self.is_line_start(at) {
                 continue;
             }
-            let is_asked = self.text(after) == "."
-                && matches!(
-                    self.text(after + 1),
-                    "present" | "blank" | "nil" | "presence" | "is_empty" | "is_none" | "is_some"
-                );
+            let is_asked = self.text(after) == "." && ASKS.contains(&self.text(after + 1));
             if is_asked {
                 return Some(self.guard(at, after).unwrap_or(Need::Optional));
             }
@@ -523,6 +669,9 @@ impl<'a> Tokens<'a> {
             };
             match token.kind {
                 Kind::Text => self.read_text(index, token.text, facts),
+                Kind::Mixed if is_loud_name(token.text) && token.text.ends_with('_') => {
+                    facts.prefixes.push(token.text.to_owned());
+                }
                 Kind::Word => {
                     if token.text == "env" {
                         self.read_env_object(index, facts);
@@ -637,6 +786,10 @@ impl<'a> Tokens<'a> {
             }
             let has_more = argument + 1 < arguments.len();
             let start = || self.start_of_chain(index);
+            let need = |start: usize| match self.language {
+                Language::Rust => super::rust::need_of_call(self, start, close + 1),
+                _ => self.need(start, close + 1),
+            };
             if let Some(text) = self.literal(from) {
                 if is_loud_name(text) {
                     facts.calls.push(Call {
@@ -645,7 +798,7 @@ impl<'a> Tokens<'a> {
                         has_more,
                         read: Read {
                             name: text.to_owned(),
-                            need: self.need(start(), close + 1),
+                            need: need(start()),
                             line: self.line(from),
                         },
                     });
@@ -711,7 +864,7 @@ impl<'a> Tokens<'a> {
         }
         let close = self.partner(open)?;
         let parameters = self.parameters(open);
-        if parameters.is_empty() {
+        if parameters.is_empty() && self.language != Language::Rust {
             return None;
         }
         let end = self.end_of_function(index, close, is_marked)?;
@@ -799,6 +952,15 @@ impl Function<'_> {
             read
         }
     }
+}
+
+/// Whether the name of a function says that it makes something of any text.
+fn handles_nothing(function: &str) -> bool {
+    let name = function.to_ascii_lowercase();
+    ["bool", "true", "flag", "enabled"]
+        .iter()
+        .any(|part| name.contains(part))
+        || name.starts_with("parse") && name.len() > "parsefloat".len()
 }
 
 fn has_fallback(function: &Function<'_>, argument: usize) -> bool {

@@ -34,6 +34,18 @@ fn code_between_marks_is_read() {
             "A_KEY",
         ),
         (
+            "a.blade.php",
+            "<p>it's</p>\n@if(env('A_KEY') !== '')\nenv('B_KEY')",
+            "A_KEY",
+        ),
+        ("a.yml.erb", "a: <%%= ENV['A_KEY'] %>", ""),
+        ("a.blade.php", "@php $a = env('A_KEY'); @endphp", "A_KEY"),
+        (
+            "services.php",
+            "<?php $a->set('b', '%env(bool:A_KEY)%');",
+            "A_KEY",
+        ),
+        (
             "a.php",
             "getenv('B_KEY') <?= getenv('A_KEY') ?> getenv('C_KEY')",
             "A_KEY",
@@ -187,6 +199,16 @@ fn what_deployment_files_provide_is_not_missing() {
             &["undocumented TABLE_NAME"],
         ),
         (
+            "package.json",
+            "{\"scripts\": {\"build\": \"TABLE_NAME=1 vite build\"}}",
+            &[],
+        ),
+        (
+            "package.json",
+            "{\"keywords\": [\"TABLE_NAME\"]}",
+            &["undocumented TABLE_NAME"],
+        ),
+        (
             "turbo.json",
             "{\"globalEnv\": [\"TABLE_NAME\"]}",
             &["undefined TABLE_NAME"],
@@ -241,6 +263,73 @@ fn a_schema_decides_for_the_whole_project() {
 }
 
 #[test]
+fn a_class_is_a_schema_only_when_it_says_so() {
+    let fields = "ONE_KEY: string; TWO_KEY: string; protected readonly SOME_KEY = SOME_KEY;";
+    for (class, expected) in [
+        (format!("class Settings {{ {fields} }}"), 2),
+        (format!("class List {{ {fields} }}"), 0),
+        (format!("class List {{ @IsString() {fields} }}"), 2),
+    ] {
+        let tree = Tree::new(&[("a.ts", &class)]);
+        assert_eq!(tree.findings(&[]).len(), expected, "{class}");
+    }
+}
+
+#[test]
+fn a_test_inside_a_rust_file_does_not_need_a_variable() {
+    let code = "\
+fn a() { f(env::var(\"A_KEY\").unwrap()) }
+#[cfg(not(test))]
+fn b() { f(env::var(\"B_KEY\").unwrap()) }
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn c() { f(env::var(\"C_KEY\").unwrap()) }
+}
+#[tokio::test]
+#[ignore]
+async fn d() { f(env::var(\"D_KEY\").unwrap()) }
+fn e() { f(env::var(\"E_KEY\").unwrap()) }
+";
+    let expected = ["undefined A_KEY", "undefined B_KEY", "undefined E_KEY"];
+    assert_eq!(Tree::new(&[("a.rs", code)]).findings(&[]), expected);
+}
+
+#[test]
+fn compose_files_can_have_any_name() {
+    let compose = "services:\n  a:\n    image: a:${A_KEY}\n    env_file: a/.env.example\n";
+    let tree = Tree::new(&[("stack.yml", compose), ("a/.env.example", "B_KEY=\n")]);
+    assert_eq!(tree.findings(&[]), ["undefined A_KEY"]);
+    let other = "services:\n  a: ${A_KEY}\n";
+    assert_eq!(Tree::new(&[("stack.yml", other)]).findings(&[]), [""; 0]);
+}
+
+#[test]
+fn a_file_with_the_value_is_an_alternative() {
+    let code = "package a\nvar a = os.Getenv(\"A_KEY_FILE\")\n";
+    let tree = Tree::new(&[("a.go", code)]);
+    assert_eq!(tree.findings(&[]), ["undefined A_KEY_FILE"]);
+    tree.write("b.go", b"package a\nvar b = os.Getenv(\"A_KEY\")\n");
+    assert_eq!(tree.findings(&[]), ["undefined A_KEY"]);
+}
+
+#[test]
+fn a_pipeline_with_services_is_not_for_compose() {
+    let pipeline = "steps:\n  a:\n    image: a\n    commands:\n      - 'A_KEY=1'\n      - 'b $A_KEY'\nservices:\n  b:\n    image: b\n    environment:\n      B_KEY: 1\n";
+    let tree = Tree::new(&[("ci/test.yaml", pipeline), (".env.example", "")]);
+    assert_eq!(tree.findings(&[]), [""; 0]);
+}
+
+#[test]
+fn a_collection_of_compose_files_needs_nothing() {
+    let compose = "services:\n  a:\n    image: a:${A_KEY}\n";
+    let tree = Tree::new(&[("templates/shop.yaml", compose)]);
+    assert_eq!(tree.findings(&["--optional"]), [""; 0]);
+    let tree = Tree::new(&[("stacks/shop.yaml", compose)]);
+    assert_eq!(tree.findings(&[]), ["undefined A_KEY"]);
+}
+
+#[test]
 fn a_reading_of_a_part_of_the_file_does_not_hide_the_rest() {
     let code = "\
 delete process.env.GONE;
@@ -274,6 +363,12 @@ fn settings_libraries_of_go_and_rust_give_prefixes() {
         (
             "a.js",
             "Object.keys(process.env).filter((name) => name.startsWith('SHOP_'))",
+        ),
+        ("a.js", "limit(process.env[`SHOP_${name}`])"),
+        ("a.js", "f(process.env[`${prefix}_KEY`], \"SHOP\")"),
+        (
+            "a.py",
+            "import os\nos.environ[prefix + '_KEY']\nread('SHOP')\n",
         ),
     ] {
         let tree = Tree::new(&[(path, code), (".env.example", "SHOP_KEY=\nOTHER=\n")]);

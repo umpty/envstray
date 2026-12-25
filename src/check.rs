@@ -1,6 +1,6 @@
 //! Decides what is wrong with the variables of a project.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use serde::Serialize;
 
@@ -117,7 +117,10 @@ fn mentions(project: &mut Project) -> HashMap<String, Mentions> {
             let is_undocumented = !is_shown(variable) && !is_provided(name);
             is_unused || is_undocumented
         })
-        .map(|(name, _)| name.clone())
+        .flat_map(|(name, _)| project.stems(name).chain([name.as_str()]))
+        .map(str::to_owned)
+        .collect::<BTreeSet<String>>()
+        .into_iter()
         .collect();
     let names: Vec<&str> = names.iter().map(String::as_str).collect();
     project.mentions(&names)
@@ -134,10 +137,15 @@ impl Checker<'_> {
         if uses.is_empty() || is_provided(name) || !is_loud_name(name) {
             return;
         }
+        // `KEY_FILE` names a file with the value of `KEY`, for those who want one.
+        let is_alternative = name.strip_suffix("_FILE").is_some_and(|name| {
+            let other = self.project.variables.get(name);
+            other.is_some_and(|other| !other.uses.is_empty())
+        });
         let needed: Vec<&Use> = uses
             .iter()
             .copied()
-            .filter(|found| found.need > Need::Optional)
+            .filter(|found| found.need > Need::Optional && !is_alternative)
             .collect();
         let mentions = self.mentions.get(name).copied().unwrap_or_default();
         let is_program = uses.iter().any(|found| found.by == By::Program);
@@ -175,8 +183,12 @@ impl Checker<'_> {
             });
             return;
         }
+        let is_set_up_here = variable
+            .definitions
+            .iter()
+            .any(|defined| matches!(defined.origin, Origin::EnvFile | Origin::Compose));
         let is_provided = !variable.sets.is_empty()
-            || mentions.is_deployed && variable.definitions.is_empty()
+            || mentions.is_deployed && !is_set_up_here
             || !is_program && mentions.is_in_code;
         if is_provided {
             return;
@@ -231,6 +243,10 @@ impl Checker<'_> {
             || self.project.is_laravel && is_laravel(name)
             || self.mentions.contains_key(name)
             || self.project.has_prefix_of(name)
+            || self.project.stems(name).any(|stem| {
+                let found = self.mentions.get(stem);
+                found.is_some_and(|found| found.is_in_code)
+            })
             // Libraries for settings build `DATABASE__HOST` from two names.
             || name.contains("__")
     }

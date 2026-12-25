@@ -94,6 +94,8 @@ pub struct Project {
     pub(crate) packages: HashSet<String>,
     /// Beginnings of names that the code puts together.
     prefixes: BTreeSet<String>,
+    /// Ends of such names.
+    endings: BTreeSet<String>,
     maps_fields: bool,
     pub(crate) is_laravel: bool,
     pub notes: Vec<Note>,
@@ -139,8 +141,15 @@ impl Project {
     pub(crate) fn nearest_example(&self, path: &str) -> Option<&Example> {
         let mut nearest: Option<&Example> = None;
         for example in &self.examples {
-            let is_nearer =
-                nearest.is_none_or(|nearest| example.directory.len() > nearest.directory.len());
+            // Of two in one directory, `.env.example` is meant and not
+            // `.env.mail.example`.
+            let rank = |example: &Example| {
+                (
+                    example.directory.len(),
+                    std::cmp::Reverse(example.path.len()),
+                )
+            };
+            let is_nearer = nearest.is_none_or(|nearest| rank(example) > rank(nearest));
             if is_nearer && is_above(&example.directory, path) {
                 nearest = Some(example);
             }
@@ -153,7 +162,7 @@ impl Project {
                         *package == example.directory || is_above(package, &example.path)
                     })
                 })
-                .min_by_key(|example| example.path.matches('/').count())
+                .min_by_key(|example| (example.path.matches('/').count(), example.path.len()))
         })
     }
 
@@ -187,6 +196,7 @@ impl Project {
             }
             self.maps_fields |= file.facts.maps_fields;
             self.prefixes.extend(file.facts.prefixes.drain(..));
+            self.endings.extend(file.facts.endings.drain(..));
             let computed = file.facts.computed.iter();
             let path = PathBuf::from(&file.path);
             self.notes
@@ -203,18 +213,27 @@ impl Project {
         let by = match file.kind {
             Kind::Env | Kind::Example => By::EnvFile,
             _ if file.is_aside => By::Aside,
+            Kind::Compose if kind::is_in_catalogue(&file.path) => By::Aside,
             Kind::Compose => By::Compose,
             Kind::Shell | Kind::Workflow | Kind::GitLab => By::Script,
             _ if kind::is_script(&file.path) => By::Script,
             _ => By::Program,
         };
-        for read in needs_per_file(&file.facts.reads) {
-            let variable = self.variables.entry(read.name).or_default();
-            variable.uses.push(Use {
-                place: place(read.line),
-                need: read.need,
-                by,
-            });
+        let is_in_test = |read: &Read| {
+            let mut tests = file.facts.tests.iter();
+            tests.any(|(first, last)| (*first..=*last).contains(&read.line))
+        };
+        let (tests, others): (Vec<Read>, Vec<Read>) =
+            file.facts.reads.iter().cloned().partition(is_in_test);
+        for (reads, by) in [(others, by), (tests, By::Aside)] {
+            for read in needs_per_file(&reads) {
+                let variable = self.variables.entry(read.name).or_default();
+                variable.uses.push(Use {
+                    place: place(read.line),
+                    need: read.need,
+                    by,
+                });
+            }
         }
         let origin = match file.kind {
             Kind::Example => Origin::Example,
@@ -226,10 +245,11 @@ impl Project {
             let variable = self.variables.entry(definition.name.clone()).or_default();
             let place = place(definition.line);
             // Compose services can share a block of definitions.
-            let is_known = variable
-                .definitions
-                .iter()
-                .any(|known| known.place == place && definition.block == usize::MAX);
+            let is_known = definition.block == usize::MAX
+                && variable
+                    .definitions
+                    .iter()
+                    .any(|known| known.place == place);
             if is_known {
                 continue;
             }
@@ -299,6 +319,15 @@ impl Project {
             >= SEVERAL
     }
 
+    /// What comes before an end that the code puts behind other words. When the
+    /// code has that word too, it may build the name from them.
+    pub(crate) fn stems<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'a str> {
+        let endings = self.endings.iter();
+        endings
+            .filter_map(move |ending| name.strip_suffix(ending.as_str()))
+            .filter(|stem| stem.len() > 1)
+    }
+
     /// Whether the code reads names that begin like this one.
     pub(crate) fn has_prefix_of(&self, name: &str) -> bool {
         self.prefixes
@@ -324,6 +353,16 @@ impl Project {
         else {
             return found;
         };
+        let known: HashSet<(&str, &str, u32)> = names
+            .iter()
+            .filter_map(|name| Some((*name, self.variables.get(*name)?)))
+            .flat_map(|(name, variable)| {
+                let definitions = variable.definitions.iter().map(|defined| &defined.place);
+                let uses = variable.uses.iter().map(|used| &used.place);
+                let places = definitions.chain(uses);
+                places.map(move |place| (name, place.path.as_str(), place.line))
+            })
+            .collect();
         let threads = self.threads.unwrap_or(NonZeroUsize::MIN);
         let hits = map(
             threads,
@@ -331,24 +370,18 @@ impl Project {
             || (),
             |(), path| hits(&self.root, path, &search),
         );
-        for (pattern, is_in_code, line, path) in hits
-            .into_iter()
-            .zip(&self.files)
-            .flat_map(|(hits, path)| hits.into_iter().map(move |hit| (hit.0, hit.1, hit.2, path)))
-        {
-            let name = names[pattern % names.len()];
+        for (hits, path) in hits.iter().zip(&self.files) {
             let path = slashes(path);
-            let is_here = |place: &Place| place.line == line && place.path == path;
-            let is_known = self.variables.get(name).is_some_and(|variable| {
-                let definitions = variable.definitions.iter().map(|defined| &defined.place);
-                let uses = variable.uses.iter().map(|used| &used.place);
-                definitions.chain(uses).any(is_here)
-            });
-            if !is_known {
+            for hit in hits {
+                let name = names[hit.pattern % names.len()];
+                if known.contains(&(name, path.as_str(), hit.line)) {
+                    continue;
+                }
                 let mentions = found.entry(name.to_owned()).or_default();
-                mentions.is_in_code |= is_in_code;
-                mentions.is_in_config |= !is_in_code && !kind::is_list_of_names(&path);
-                mentions.is_deployed |= kind::is_deployment(&path);
+                mentions.is_in_code |= hit.is_code;
+                mentions.is_in_config |= !hit.is_code && !kind::is_list_of_names(&path);
+                mentions.is_deployed |=
+                    kind::is_deployment(&path) || hit.is_assigned && kind::has_commands(&path);
             }
         }
         found
@@ -383,8 +416,14 @@ pub(crate) struct Mentions {
     pub(crate) is_deployed: bool,
 }
 
-/// A pattern, whether it is in code, and the line.
-type Hit = (usize, bool, u32);
+/// One place where a name occurs.
+struct Hit {
+    pattern: usize,
+    line: u32,
+    is_code: bool,
+    /// Whether a `=` follows.
+    is_assigned: bool,
+}
 
 fn hits(root: &Path, path: &Path, search: &AhoCorasick) -> Vec<Hit> {
     let name = slashes(path);
@@ -400,7 +439,7 @@ fn hits(root: &Path, path: &Path, search: &AhoCorasick) -> Vec<Hit> {
     };
     let text = source.text();
     let bytes = text.as_bytes();
-    let words: Vec<(usize, usize)> = search
+    let words: Vec<(usize, usize, usize)> = search
         .find_iter(text)
         .filter(|found| {
             let before = found.start().checked_sub(1).map(|at| bytes[at]);
@@ -408,7 +447,7 @@ fn hits(root: &Path, path: &Path, search: &AhoCorasick) -> Vec<Hit> {
             // `\n` in a string leaves an `n` before the name.
             !before.is_some_and(is_word) && !after.is_some_and(is_word)
         })
-        .map(|found| (found.pattern().as_usize(), found.start()))
+        .map(|found| (found.pattern().as_usize(), found.start(), found.end()))
         .collect();
     if words.is_empty() {
         return Vec::new();
@@ -418,27 +457,41 @@ fn hits(root: &Path, path: &Path, search: &AhoCorasick) -> Vec<Hit> {
         Kind::Template(language) => Some((language, code_regions(language, text))),
         _ => None,
     };
-    let is_code = regions.is_some();
-    let is_live: Box<dyn Fn(usize) -> bool> = match regions {
-        Some((language, regions)) => {
-            let spans = code_spans(language, text, &regions);
-            Box::new(move |at| {
-                let after = spans.partition_point(|(start, _)| *start <= at);
-                after > 0 && spans[after - 1].1 > at
-            })
-        }
-        // An example of a configuration shows most names in comments.
-        None if kind::is_example(&name) => Box::new(|_| true),
-        None => Box::new(|at| {
-            let start = memchr::memrchr(b'\n', &bytes[..at]).map_or(0, |found| found + 1);
-            let line = text[start..at].trim_start();
-            !line.starts_with('#') && !line.starts_with("//") && !line.starts_with("<!--")
-        }),
+    let spans = regions
+        .as_ref()
+        .map(|(language, regions)| code_spans(*language, text, regions));
+    // Around the code in `deployment.yaml.erb` is a configuration.
+    let is_configuration = regions.is_none()
+        || name
+            .strip_suffix(".erb")
+            .is_some_and(|name| kind::of(name, "") == Kind::Other);
+    // An example of a configuration shows most names in comments.
+    let is_example = kind::is_example(&name);
+    let is_in_code = |at: usize| {
+        spans.as_ref().is_some_and(|spans| {
+            let after = spans.partition_point(|(start, _)| *start <= at);
+            after > 0 && spans[after - 1].1 > at
+        })
+    };
+    let is_in_comment = |at: usize| {
+        let start = memchr::memrchr(b'\n', &bytes[..at]).map_or(0, |found| found + 1);
+        let line = text[start..at].trim_start();
+        ["#", "//", "<!--"]
+            .iter()
+            .any(|mark| line.starts_with(mark))
     };
     words
         .into_iter()
-        .filter(|(_, at)| is_live(*at))
-        .map(|(pattern, at)| (pattern, is_code, source.line(at)))
+        .filter_map(|(pattern, at, end)| {
+            let is_code = is_in_code(at);
+            let is_mentioned = is_code || is_configuration && (is_example || !is_in_comment(at));
+            is_mentioned.then(|| Hit {
+                pattern,
+                line: source.line(at),
+                is_code,
+                is_assigned: bytes.get(end) == Some(&b'='),
+            })
+        })
         .collect()
 }
 
@@ -629,7 +682,7 @@ fn apply_schemas(files: &mut [FileFacts]) {
             continue;
         }
         for read in &mut file.facts.reads {
-            if read.need == Need::Plain && declared.get(&read.name) == Some(&Need::Optional) {
+            if declared.get(&read.name) == Some(&Need::Optional) {
                 read.need = Need::Optional;
             }
         }

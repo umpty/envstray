@@ -91,6 +91,15 @@ impl<'a> Reader<'a> {
                 self.config_service(index, facts);
             }
             "env" if tokens.text(index.saturating_sub(1)) != "." => self.env_call(index, facts),
+            // `new Option("--key <key>").env("KEY")` of commander
+            "env"
+                if tokens.text(index + 1) == "("
+                    && tokens.partner(index + 1) == Some(index + 3) =>
+            {
+                if let Some(name) = tokens.literal(index + 2).filter(|name| is_loud_name(name)) {
+                    tokens.add_read(facts, name, index, Need::Optional);
+                }
+            }
             "createEnv" | "defineEnvVars" | "validationSchema" => self.has_schema = true,
             _ => {}
         }
@@ -172,7 +181,8 @@ impl<'a> Reader<'a> {
         if start > 0 && tokens.text(start - 1) == "delete" {
             return;
         }
-        let name = tokens.literal(key).or_else(|| {
+        let is_whole = tokens.text(key + 1) == "]";
+        let name = tokens.literal(key).filter(|_| is_whole).or_else(|| {
             let is_property = tokens.text(key - 1) == ".";
             tokens.word(key).filter(|_| is_property)
         });
@@ -231,10 +241,14 @@ impl<'a> Reader<'a> {
                 continue;
             };
             let has_default = (from..to).any(|at| tokens.text(at) == "=");
-            let need = if has_default {
+            // `{ A: b }` calls it `b`.
+            let given = tokens.word(to - 1).unwrap_or(name);
+            // `{ A: _, ...rest }` is there to leave it out.
+            let need = if has_default || given == "_" {
                 Need::Optional
             } else {
-                Need::Plain
+                let end = tokens.partner(open).unwrap_or(to);
+                tokens.need_of_name(given, end).unwrap_or(Need::Plain)
             };
             tokens.add_read(facts, name, from, need);
         }
@@ -397,11 +411,19 @@ impl<'a> Reader<'a> {
 
     fn keys(&self, open: usize, is_one_of_many: bool, facts: &mut Facts) {
         for (from, to) in self.tokens.arguments(open) {
+            // `...(isCloud && { NAME: str() })`
+            if self.tokens.text(from) == "."
+                && let Some(inner) = (from..to).find(|at| self.tokens.text(*at) == "{")
+            {
+                self.keys(inner, true, facts);
+                continue;
+            }
             let Some(name) = self.key(from) else {
                 continue;
             };
             let is_optional = is_one_of_many
                 || self.allows_nothing(from + 2, to)
+                || self.is_own_type_with_default(from + 2, to)
                 || to == from + 3 && self.is_optional_type(self.tokens.text(from + 2));
             let need = if is_optional {
                 Need::Optional
@@ -425,12 +447,29 @@ impl<'a> Reader<'a> {
         let Some(close) = tokens.partner(open) else {
             return;
         };
+        // Any class can have constants. These have a name or checks that tell.
+        let is_about_settings = tokens.word(index + 1).is_some_and(|name| {
+            let name = name.to_ascii_lowercase();
+            ["env", "config", "setting"]
+                .iter()
+                .any(|part| name.contains(part))
+        }) || (open..close).any(|at| {
+            tokens.text(at) == "@"
+                && tokens
+                    .word(at + 1)
+                    .is_some_and(|word| word.starts_with("Is"))
+        });
+        if !is_about_settings {
+            return;
+        }
         let mut fields = Vec::new();
         let (mut at, mut start) = (open + 1, open + 1);
         while at < close {
             let is_named = matches!(tokens.text(at + 1), ":" | "?" | "!" | "=" | ";")
-                && (matches!(tokens.text(at - 1), "{" | ";" | ")" | "}")
-                    || tokens.is_line_start(at));
+                && (matches!(
+                    tokens.text(at - 1),
+                    "{" | ";" | ")" | "}" | "readonly" | "public" | "static"
+                ) || tokens.is_line_start(at));
             if is_named && let Some(name) = tokens.word(at).filter(|name| is_loud_name(name)) {
                 let mut end = at + 1;
                 while end < close && tokens.text(end) != ";" {
@@ -470,9 +509,33 @@ impl<'a> Reader<'a> {
             matches!(
                 text,
                 "optional" | "default" | "nullish" | "catch" | "devDefault" | "prefault"
-            ) || text.contains("Default")
-                || text.contains("Optional")
+            ) || ["default", "optional"].iter().any(|part| {
+                let is_part = text.len() > part.len();
+                is_part && text.to_ascii_lowercase().contains(part)
+            })
         })
+    }
+
+    /// Whether the type is made by a function of the project that is given a
+    /// text or a number, as in `flag("false")`.
+    fn is_own_type_with_default(&self, from: usize, to: usize) -> bool {
+        const KNOWN: [&str; 10] = [
+            "str", "bool", "num", "url", "email", "host", "port", "json", "string", "number",
+        ];
+        let tokens = self.tokens;
+        let Some(close) = tokens
+            .partner(from + 1)
+            .filter(|_| tokens.text(from + 1) == "(")
+        else {
+            return false;
+        };
+        // `flag("false")`, also with `.describe(...)` and the like after it.
+        let is_call = close + 1 == to || tokens.text(close + 1) == ".";
+        let name = tokens.text(from);
+        is_call
+            && !KNOWN.contains(&name)
+            && (close == from + 3 && tokens.text(from + 2) != "{"
+                || close == from + 2 && self.is_optional_type(name))
     }
 
     /// Whether `name` stands for a type of this file that needs no value.

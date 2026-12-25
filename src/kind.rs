@@ -45,7 +45,8 @@ const PROSE: [&str; 22] = [
     "map", "snap", "patch", "diff", "log", "sql", "ipynb", "css", "scss",
 ];
 
-fn extension(name: &str) -> &str {
+/// What comes after the last dot of a name.
+pub(crate) fn extension(name: &str) -> &str {
     name.rsplit_once('.').map_or("", |(_, extension)| extension)
 }
 
@@ -200,11 +201,12 @@ pub(crate) fn is_example(path: &str) -> bool {
 pub(crate) fn is_aside(path: &str) -> bool {
     let (directories, name) = path.rsplit_once('/').unwrap_or(("", path));
     let name = name.to_ascii_lowercase();
-    let is_test_file = [".test.", ".spec.", ".stories.", ".cy."]
-        .iter()
-        .any(|part| name.contains(part))
-        || name.contains("_test.")
-        || name.contains("_spec.")
+    let is_test_file = [
+        ".test.", ".tests.", ".spec.", ".stories.", ".cy.", ".mock.", "_test.", "_tests.", "_spec.",
+        "_bench.", "_benchmark.", ".fixture.",
+    ]
+    .iter()
+    .any(|part| name.contains(part))
         || name.starts_with("test_")
         || ["jest", "vitest", "playwright", "cypress", "nyc", "karma"]
             .iter()
@@ -214,8 +216,18 @@ pub(crate) fn is_aside(path: &str) -> bool {
             })
         || matches!(
             name.as_str(),
-            "conftest.py" | "phpunit.xml" | "phpunit.xml.dist"
-        );
+            "conftest.py"
+                | "phpunit.xml"
+                | "phpunit.xml.dist"
+                | "mock.ts"
+                | "mock.js"
+                | "tests.rs"
+                | "bench.rs"
+                | "tests.py"
+        )
+        // `database.yml.example` is copied and changed.
+        || env_kind(&name).is_none()
+            && matches!(extension(&name), "example" | "sample" | "dist" | "template");
     is_test_file
         || directories.split('/').any(|directory| {
             let directory = directory.to_ascii_lowercase();
@@ -229,16 +241,17 @@ pub(crate) fn is_aside(path: &str) -> bool {
                     | "testing"
                     | "testdata"
                     | "fixtures"
+                    | "mocks"
                     | "cypress"
                     | "playwright"
-                    | "examples"
-                    | "example"
                     | "samples"
                     | "benches"
                     | "benchmarks"
                     | "docs"
                     | "doc"
+                    | "behat"
             ) || directory.starts_with("__")
+                || directory.starts_with("example")
                 || directory.ends_with("-tests")
                 || directory.ends_with("_tests")
                 || directory.ends_with("-e2e")
@@ -267,6 +280,22 @@ pub(crate) fn is_deployment(path: &str) -> bool {
         || name.to_ascii_lowercase().contains("dockerfile")
 }
 
+/// Whether a Compose file is one of a collection that the program offers, whose
+/// variables somebody fills in later.
+pub(crate) fn is_in_catalogue(path: &str) -> bool {
+    path.split('/')
+        .rev()
+        .skip(1)
+        .any(|directory| matches!(directory, "templates" | "template" | "blueprints"))
+}
+
+/// Whether the file has commands that set a variable for one program, such as
+/// `"build": "NAME=1 vite build"`.
+pub(crate) fn has_commands(path: &str) -> bool {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    matches!(name, "package.json" | "Makefile" | "justfile" | "Justfile")
+}
+
 /// Whether the file only lists names for a build tool, and sets none.
 pub(crate) fn is_list_of_names(path: &str) -> bool {
     let name = path.rsplit('/').next().unwrap_or(path);
@@ -281,7 +310,7 @@ pub(crate) fn is_script(path: &str) -> bool {
         || directories.split('/').any(|directory| {
             matches!(
                 directory,
-                "script" | "scripts" | "bin" | "tools" | "hack" | "ci"
+                "script" | "scripts" | "bin" | "tools" | "hack" | "ci" | "fastlane"
             ) || directory.starts_with('.')
         })
 }
@@ -354,6 +383,7 @@ mod tests {
     #[test]
     fn tells_tests_from_the_program() {
         for path in [
+            "example_configs/a.env",
             "src/a.test.ts",
             "x/__tests__/a.js",
             "a_test.go",
