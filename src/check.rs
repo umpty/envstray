@@ -4,9 +4,12 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use serde::Serialize;
 
-use crate::known::{is_consumed, is_laravel, is_provided};
+use std::fmt::{self, Display, Formatter};
+
+use crate::known::{is_choice, is_consumed, is_laravel, is_provided};
 use crate::pattern::Pattern;
-use crate::project::{By, Mentions, Origin, Place, Project, Use, Variable};
+use crate::problem::escape;
+use crate::project::{Audience, By, Defined, Mentions, Origin, Place, Project, Use, Variable};
 use crate::read::{Need, is_loud_name};
 
 /// What can be wrong with a variable.
@@ -17,7 +20,7 @@ pub enum Problem {
     Undefined,
     /// Used and defined, but missing from the example file
     Undocumented,
-    /// Defined and never used
+    /// Defined, and no use of it was found
     Unused,
     /// Defined twice in one file
     Duplicate,
@@ -28,7 +31,11 @@ pub enum Problem {
 pub struct Finding {
     pub problem: Problem,
     pub name: String,
+    /// Whether the program stops without the variable, or the file says two
+    /// different things. The rest may be as it was meant.
+    pub is_certain: bool,
     pub uses: Vec<Place>,
+    /// Every definition. Of an undefined variable, those that do not count.
     pub definitions: Vec<Place>,
     /// The example file that should have it.
     pub example: Option<String>,
@@ -38,6 +45,25 @@ pub struct Finding {
     pub is_optional: bool,
     /// Whether only scripts and workflows use it.
     pub(crate) is_for_scripts: bool,
+}
+
+impl Display for Assumption {
+    fn fmt(&self, out: &mut Formatter<'_>) -> fmt::Result {
+        let (name, place, why) = match self {
+            Self::Provided(name, place) => (
+                name,
+                place,
+                "needed, taken as set by the system or the platform",
+            ),
+            Self::Assigned(name, place) => (name, place, "taken as defined here"),
+        };
+        write!(
+            out,
+            "{}:{}: {name} is {why}",
+            escape(&place.path),
+            place.line
+        )
+    }
 }
 
 /// What to report.
@@ -55,11 +81,22 @@ pub struct Report {
     pub findings: Vec<Finding>,
     /// Variables with a fallback that are neither defined nor in an example.
     pub optional: usize,
+    pub assumed: Vec<Assumption>,
+}
+
+/// Why a variable that the code needs was not reported, when only a guess says
+/// that it is there.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Assumption {
+    /// Its name is one that the system or a platform sets.
+    Provided(String, Place),
+    /// A configuration that this program does not understand gives it a value.
+    Assigned(String, Place),
 }
 
 /// Compares what is used with what is defined.
-pub fn check(project: &mut Project, rules: &Rules) -> Report {
-    let mentions = mentions(project);
+pub fn check(project: &Project, rules: &Rules) -> Report {
+    let mentions = mentions(project, rules);
     let mut defined: BTreeMap<usize, Vec<&str>> = BTreeMap::new();
     for (name, variable) in &project.variables {
         if !variable.definitions.is_empty() {
@@ -73,9 +110,8 @@ pub fn check(project: &mut Project, rules: &Rules) -> Report {
         defined,
         foreign_files: HashSet::new(),
     };
-    checker.foreign_files = project.foreign_files(|name, variable| {
-        !variable.uses.is_empty() || checker.mentions.contains_key(name)
-    });
+    checker.foreign_files = project
+        .foreign_files(|name, variable| !variable.uses.is_empty() || checker.is_mentioned(name));
     let mut report = Report::default();
     for (name, variable) in &project.variables {
         if rules.ignore.iter().any(|pattern| pattern.matches(name)) {
@@ -92,9 +128,10 @@ pub fn check(project: &mut Project, rules: &Rules) -> Report {
     if !rules.only.is_empty() && !rules.only.iter().any(is_about_uses) {
         report.optional = 0;
     }
-    report
-        .findings
-        .sort_by(|one, other| (one.problem, &one.name).cmp(&(other.problem, &other.name)));
+    report.findings.sort_by(|one, other| {
+        let order = |finding: &Finding| (!finding.is_certain, finding.problem);
+        (order(one), &one.name).cmp(&(order(other), &other.name))
+    });
     report
 }
 
@@ -108,25 +145,30 @@ struct Checker<'a> {
 }
 
 /// Searches for the names whose fate depends on being mentioned somewhere.
-fn mentions(project: &mut Project) -> HashMap<String, Mentions> {
-    let names: Vec<String> = project
-        .variables
-        .iter()
-        .filter(|(name, variable)| {
-            let is_unused = variable.uses.is_empty() && !is_consumed(name);
-            let is_undocumented = !is_shown(variable) && !is_provided(name);
-            is_unused || is_undocumented
-        })
-        .flat_map(|(name, _)| project.stems(name).chain([name.as_str()]))
-        .map(str::to_owned)
-        .collect::<BTreeSet<String>>()
-        .into_iter()
-        .collect();
-    let names: Vec<&str> = names.iter().map(String::as_str).collect();
-    project.mentions(&names)
+fn mentions(project: &Project, rules: &Rules) -> HashMap<String, Mentions> {
+    let mut exact: BTreeSet<&str> = BTreeSet::new();
+    let mut loose: BTreeSet<&str> = BTreeSet::new();
+    for (name, variable) in &project.variables {
+        if rules.ignore.iter().any(|pattern| pattern.matches(name)) {
+            continue;
+        }
+        if !variable.uses.is_empty() {
+            exact.insert(name);
+        } else if !is_consumed(name) {
+            loose.insert(name);
+            exact.extend(project.stems(name));
+        }
+    }
+    project.mentions(&exact, &loose)
 }
 
 impl Checker<'_> {
+    fn is_mentioned(&self, name: &str) -> bool {
+        self.mentions
+            .get(name)
+            .is_some_and(|found| found.is_in_text)
+    }
+
     fn use_of(&self, name: &str, variable: &Variable, report: &mut Report) {
         let uses: Vec<&Use> = variable
             .uses
@@ -134,7 +176,7 @@ impl Checker<'_> {
             .filter(|found| matches!(found.by, By::Program | By::Compose | By::Script))
             .collect();
         // Bundlers put names in small letters into `process.env` themselves.
-        if uses.is_empty() || is_provided(name) || !is_loud_name(name) {
+        if uses.is_empty() || !is_loud_name(name) {
             return;
         }
         // `KEY_FILE` names a file with the value of `KEY`, for those who want one.
@@ -147,21 +189,36 @@ impl Checker<'_> {
             .copied()
             .filter(|found| found.need > Need::Optional && !is_alternative)
             .collect();
-        let mentions = self.mentions.get(name).copied().unwrap_or_default();
-        let is_program = uses.iter().any(|found| found.by == By::Program);
-        let is_documented = is_shown(variable);
-        let is_defined = is_documented
-            || !variable.definitions.is_empty()
-            || !variable.sets.is_empty()
-            || mentions.is_in_config
-            // Code that names what only a Compose file or a script uses, runs it.
-            || !is_program && mentions.is_in_code;
-        let by_program = |found: &&&Use| matches!(found.by, By::Program | By::Compose);
         let is_optional = needed.is_empty();
+        let relevant = if is_optional { &uses } else { &needed };
+        let findings = self.missing(name, variable, relevant, is_optional);
+        let assigned = self
+            .mentions
+            .get(name)
+            .and_then(|found| found.assigned.clone());
+        if let Some(place) = &assigned
+            && !is_optional
+            && variable.definitions.is_empty()
+            && variable.sets.is_empty()
+        {
+            let assumption = Assumption::Assigned(name.to_owned(), place.clone());
+            report.assumed.push(assumption);
+        }
+        if findings.is_empty() {
+            return;
+        }
+        if is_provided(name) {
+            if !is_optional {
+                let place = relevant[0].place.clone();
+                report
+                    .assumed
+                    .push(Assumption::Provided(name.to_owned(), place));
+            }
+            return;
+        }
         if is_optional {
-            let is_missing = !is_defined
-                || !is_documented && !self.project.examples.is_empty() && variable.sets.is_empty();
-            if !is_missing || !uses.iter().any(|found| by_program(&found)) {
+            let by_program = |found: &&Use| matches!(found.by, By::Program | By::Compose);
+            if !uses.iter().any(by_program) || assigned.is_some() && !self.has_example() {
                 return;
             }
             report.optional += 1;
@@ -169,49 +226,107 @@ impl Checker<'_> {
                 return;
             }
         }
-        let relevant = if is_optional { &uses } else { &needed };
-        if !is_defined {
-            report.findings.push(Finding {
+        report.findings.extend(findings);
+    }
+
+    fn has_example(&self) -> bool {
+        !self.project.examples.is_empty()
+    }
+
+    /// What is wrong with the places in `uses`, which all need the variable or all
+    /// can do without it.
+    fn missing(
+        &self,
+        name: &str,
+        variable: &Variable,
+        uses: &[&Use],
+        is_optional: bool,
+    ) -> Vec<Finding> {
+        let nothing = Mentions::default();
+        let mentions = self.mentions.get(name).unwrap_or(&nothing);
+        let is_program = variable.uses.iter().any(|found| found.by == By::Program);
+        // Code that names what only a Compose file or a script uses, runs it.
+        let is_run_by_code = !is_program && mentions.is_in_code;
+        let is_given = mentions.assigned.is_some() || is_run_by_code;
+        let is_there = |found: &Use| {
+            let is_set = !variable.sets.is_empty();
+            if found.is_apart {
+                return is_set;
+            }
+            let mut files = variable.definitions.iter();
+            let mut commented = variable.commented.iter();
+            is_set
+                || is_given
+                || files.any(|defined| self.counts(defined, found))
+                || commented.any(|place| self.project.reaches(&place.path, &found.place.path))
+        };
+        let places = |uses: &[&Use]| uses.iter().map(|found| found.place.clone()).collect();
+        let (there, away): (Vec<&Use>, Vec<&Use>) =
+            uses.iter().copied().partition(|found| is_there(found));
+        let mut findings = Vec::new();
+        if !away.is_empty() {
+            findings.push(Finding {
                 problem: Problem::Undefined,
                 name: name.to_owned(),
-                uses: relevant.iter().map(|found| found.place.clone()).collect(),
-                definitions: Vec::new(),
+                is_certain: is_certain(name, variable, &away),
+                uses: places(&away),
+                definitions: self::places(variable),
                 example: None,
-                similar: self.similar(name),
+                similar: if variable.definitions.is_empty() {
+                    self.similar(name)
+                } else {
+                    None
+                },
                 is_optional,
-                is_for_scripts: relevant.iter().all(|found| found.by == By::Script),
+                is_for_scripts: away.iter().all(|found| found.by == By::Script),
             });
-            return;
         }
-        let is_set_up_here = variable
-            .definitions
-            .iter()
-            .any(|defined| matches!(defined.origin, Origin::EnvFile | Origin::Compose));
-        let is_provided = !variable.sets.is_empty()
-            || mentions.is_deployed && !is_set_up_here
-            || !is_program && mentions.is_in_code;
+        let has_origin = |origins: &[Origin]| {
+            let mut definitions = variable.definitions.iter();
+            definitions.any(|defined| origins.contains(&defined.origin))
+        };
+        let is_set_up_here = has_origin(&[Origin::EnvFile, Origin::Compose]);
+        let is_provided =
+            !variable.sets.is_empty() || mentions.is_deployed && !is_set_up_here || is_run_by_code;
         if is_provided {
-            return;
+            return findings;
         }
         // For each example file, the uses that it should have covered.
-        let mut missing: BTreeMap<&str, Vec<Place>> = BTreeMap::new();
-        for found in relevant.iter().filter(by_program) {
-            if let Some(example) = self.missing_from(variable, &found.place.path) {
-                let uses = missing.entry(example).or_default();
-                uses.push(found.place.clone());
+        let mut missing: BTreeMap<&str, Vec<&Use>> = BTreeMap::new();
+        for found in &there {
+            if matches!(found.by, By::Program | By::Compose)
+                && let Some(example) = self.missing_from(variable, &found.place.path)
+            {
+                missing.entry(example).or_default().push(found);
             }
         }
+        // A workflow alone gives nothing to who starts the program elsewhere.
+        let is_only_in_workflows = mentions.assigned.is_none()
+            && !has_origin(&[Origin::EnvFile, Origin::Compose, Origin::Example]);
         for (example, uses) in missing {
-            report.findings.push(Finding {
+            findings.push(Finding {
                 problem: Problem::Undocumented,
                 name: name.to_owned(),
-                uses,
-                definitions: places(variable),
+                is_certain: is_only_in_workflows && is_certain(name, variable, &uses),
+                uses: places(&uses),
+                definitions: self::places(variable),
                 example: Some(example.to_owned()),
                 similar: None,
                 is_optional,
                 is_for_scripts: false,
             });
+        }
+        findings
+    }
+
+    /// Whether a definition is there for a use, on every machine.
+    fn counts(&self, defined: &Defined, found: &Use) -> bool {
+        match defined.origin {
+            Origin::Compose | Origin::Workflow => true,
+            Origin::EnvFile | Origin::Example => {
+                defined.audience != Audience::Private
+                    && self.project.reaches(&defined.place.path, &found.place.path)
+            }
         }
     }
 
@@ -222,7 +337,7 @@ impl Checker<'_> {
         let documented = variable
             .definitions
             .iter()
-            .filter(|defined| defined.is_shown)
+            .filter(|defined| defined.audience == Audience::Readers)
             .map(|defined| &defined.place)
             .chain(&variable.commented);
         // A part of the project with an example of its own has everything in
@@ -230,7 +345,8 @@ impl Checker<'_> {
         let is_part = !nearest.directory.is_empty() && is_above(&nearest.directory, path);
         for place in documented {
             let directory = place.path.rsplit_once('/').map_or("", |(before, _)| before);
-            if !is_part || is_above(directory, path) {
+            let is_shared = !is_part && self.project.reaches(&place.path, path);
+            if is_shared || is_above(directory, path) {
                 return None;
             }
         }
@@ -241,7 +357,7 @@ impl Checker<'_> {
         !variable.uses.is_empty()
             || is_consumed(name)
             || self.project.is_laravel && is_laravel(name)
-            || self.mentions.contains_key(name)
+            || self.is_mentioned(name)
             || self.project.has_prefix_of(name)
             || self.project.stems(name).any(|stem| {
                 let found = self.mentions.get(stem);
@@ -270,6 +386,7 @@ impl Checker<'_> {
             report.findings.push(Finding {
                 problem: Problem::Unused,
                 name: name.to_owned(),
+                is_certain: false,
                 uses: Vec::new(),
                 definitions: own,
                 example: None,
@@ -278,21 +395,24 @@ impl Checker<'_> {
                 is_for_scripts: false,
             });
         }
-        let mut blocks: BTreeMap<(&str, usize), Vec<Place>> = BTreeMap::new();
+        let mut blocks: BTreeMap<(&str, usize), Vec<&Defined>> = BTreeMap::new();
         for defined in &variable.definitions {
             if defined.block != usize::MAX {
                 blocks
                     .entry((&defined.place.path, defined.block))
                     .or_default()
-                    .push(defined.place.clone());
+                    .push(defined);
             }
         }
         for places in blocks.into_values().filter(|places| places.len() > 1) {
             report.findings.push(Finding {
                 problem: Problem::Duplicate,
                 name: name.to_owned(),
+                is_certain: places
+                    .iter()
+                    .any(|defined| defined.is_changed && defined.audience != Audience::Private),
                 uses: Vec::new(),
-                definitions: places,
+                definitions: places.iter().map(|defined| defined.place.clone()).collect(),
                 example: None,
                 similar: None,
                 is_optional: false,
@@ -318,9 +438,20 @@ impl Checker<'_> {
     }
 }
 
-/// Whether an example file, or an env file that everybody gets, has it.
-fn is_shown(variable: &Variable) -> bool {
-    !variable.commented.is_empty() || variable.definitions.iter().any(|defined| defined.is_shown)
+/// Whether one of these uses stops the program when the variable is missing, and
+/// no code anywhere says that it can do without.
+fn is_certain(name: &str, variable: &Variable, uses: &[&Use]) -> bool {
+    let is_program = |found: &&Use| matches!(found.by, By::Program | By::Compose);
+    let has_fallback = variable
+        .uses
+        .iter()
+        .any(|found| found.by == By::Program && found.need == Need::Optional);
+    !has_fallback
+        && !is_choice(name)
+        && uses
+            .iter()
+            .copied()
+            .any(|found| is_program(&found) && found.need >= Need::Strict)
 }
 
 fn places(variable: &Variable) -> Vec<Place> {

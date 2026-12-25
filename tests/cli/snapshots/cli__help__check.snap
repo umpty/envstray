@@ -25,8 +25,8 @@ Options:
       --optional
           Also report variables that the code has a fallback for
 
-      --ignore <NAME>
-          Leave out variables with this name. * and ? are wildcards
+      --strict
+          Exit with 1 for what is possibly missing too
 
       --color <WHEN>
           When to use colour
@@ -34,13 +34,16 @@ Options:
           [default: auto]
           [possible values: auto, always, never]
 
+      --ignore <NAME>
+          Leave out variables with this name. * and ? are wildcards
+
       --only <PROBLEM>
           Report only this problem. Can be given more than once
 
           Possible values:
           - undefined:    Used, and defined nowhere
           - undocumented: Used and defined, but missing from the example file
-          - unused:       Defined and never used
+          - unused:       Defined, and no use of it was found
           - duplicate:    Defined twice in one file
 
       --json
@@ -52,27 +55,37 @@ Options:
 A variable is reported as:
   undefined     code uses it without a fallback, and nothing defines it
   undocumented  code uses it without a fallback, and the example file lacks it
-  unused        an env file, a Compose file or a workflow defines it, and
-                nothing uses it
+  unused        an env file, a Compose file or a workflow defines it, and no use
+                of it was found
   duplicate     one file defines it twice
+
+A finding is certain when reading the variable fails without it, when the code
+or a Compose file stops without it, or when a file gives it two different
+values. Everything else is possible: the code may be able to do without.
+
+What only a file that git ignores defines, such as .env, counts as undefined,
+because nobody else has that file.
 
 With --json every line is one object:
   problem      one of the four words above
   name         the variable
+  certain      whether it is certain
   optional     whether the code has a fallback, which only --optional reports
   uses         path and line of every use that the problem is about
-  definitions  path and line of every definition
+  definitions  path and line of every definition. Of an undefined variable,
+               those that do not count
   example      the example file that lacks it, or null
   similar      a defined name that looks like it, or null
 
 No value of a variable is ever printed.
 
 Exit codes:
-  0  nothing wrong
-  1  something found
+  0  nothing certain found
+  1  something certain found, or with --strict something possible. What is
+     only unused never counts
   2  wrong usage
   3  not everything could be read
 
 Examples:
   envstray check
-  envstray check --only undefined --ignore 'LEGACY_*' apps/web
+  envstray check --strict --ignore 'LEGACY_*' apps/web

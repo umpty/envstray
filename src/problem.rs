@@ -17,8 +17,8 @@ pub enum Problem {
     Unwritable(String, io::Error),
     #[error("{}:{}: not changed, because the quote in this line is never closed", escape(.0), .1)]
     OpenQuote(String, u32),
-    #[error("{}: not changed, because it is a link that leads out of the project", escape(.0))]
-    Outside(String),
+    #[error("{}: not changed, because it is a link", escape(.0))]
+    Link(String),
 }
 
 /// Something that a run passed over. It is no failure.

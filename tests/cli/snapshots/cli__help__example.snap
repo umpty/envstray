@@ -23,9 +23,10 @@ Options:
       --dry-run         Show what would be added and change nothing
   -h, --help            Print help
 
-Every name is added without a value, below the path of a file that uses it. What
-is in the example file stays as it is. A project with several example files gets
-each name in the nearest one. Without any, .env.example is made.
+Every name that the code needs is added without a value, below the path of a
+file that uses it. What is in the example file stays as it is. A project with
+several example files gets each name in the nearest one. Without any,
+.env.example is made. --dry-run fails where the real run would.
 
 Exit codes:
   0  done

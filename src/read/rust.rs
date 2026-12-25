@@ -29,7 +29,7 @@ pub(super) fn read(tokens: &Tokens<'_>, facts: &mut Facts) {
         };
         if matches!(word, "env" | "option_env") && tokens.are(index + 1, &["!", "("]) {
             let need = if word == "env" {
-                Need::Required
+                Need::Strict
             } else {
                 Need::Optional
             };
@@ -70,7 +70,6 @@ pub(super) fn read(tokens: &Tokens<'_>, facts: &mut Facts) {
             }
             "prefixed" if module == "Env" => prefix(tokens, key, "", facts),
             "with_prefix" if module == "Environment" => prefix(tokens, key, "_", facts),
-            "default" if module == "Environment" => facts.maps_fields = true,
             _ => {}
         }
     }
@@ -97,7 +96,6 @@ fn prefix(tokens: &Tokens<'_>, key: usize, end: &str, facts: &mut Facts) {
             .prefixes
             .push(format!("{}{end}", name.to_ascii_uppercase()));
     }
-    facts.maps_fields = true;
 }
 
 /// Follows the methods called on the result up to what a missing variable means.
@@ -108,7 +106,7 @@ fn need(tokens: &Tokens<'_>, start: usize, end: usize) -> Need {
             return if tokens.is_in_optional_function(start) {
                 Need::Optional
             } else {
-                Need::Required
+                Need::Strict
             };
         }
         if tokens.text(at) != "." {
@@ -116,7 +114,7 @@ fn need(tokens: &Tokens<'_>, start: usize, end: usize) -> Need {
         }
         let method = tokens.text(at + 1);
         match method {
-            "unwrap" | "expect" => return Need::Required,
+            "unwrap" | "expect" => return Need::Strict,
             "map" | "map_err" | "context" | "with_context" | "wrap_err" | "and_then" => {}
             _ => return Need::Optional,
         }

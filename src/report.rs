@@ -22,6 +22,7 @@ pub(crate) enum Format {
 struct FindingJson<'a> {
     problem: Problem,
     name: &'a str,
+    certain: bool,
     optional: bool,
     uses: Vec<PlaceJson<'a>>,
     definitions: Vec<PlaceJson<'a>>,
@@ -69,6 +70,7 @@ pub(crate) fn findings(
             let line = FindingJson {
                 problem: finding.problem,
                 name: &finding.name,
+                certain: finding.is_certain,
                 optional: finding.is_optional,
                 uses: json(&finding.uses),
                 definitions: json(&finding.definitions),
@@ -84,7 +86,8 @@ pub(crate) fn findings(
     let width = width.unwrap_or_default().min(40);
     let mut findings: Vec<&Finding> = findings.iter().collect();
     findings.sort_by(|one, other| {
-        (one.problem, &one.example, &one.name).cmp(&(other.problem, &other.example, &other.name))
+        let order = |finding: &Finding| (!finding.is_certain, finding.problem);
+        (order(one), &one.example, &one.name).cmp(&(order(other), &other.example, &other.name))
     });
     for finding in findings {
         let title = title(finding);
@@ -108,6 +111,11 @@ pub(crate) fn findings(
         if let Some(similar) = &finding.similar {
             write!(out, " (similar: {similar})")?;
         }
+        // Definitions that do not count: git ignores the file, or it belongs to
+        // another program.
+        if finding.problem == Problem::Undefined && !finding.definitions.is_empty() {
+            write!(out, " (only in {})", shown(&finding.definitions))?;
+        }
         if finding.is_optional {
             write!(out, " (optional)")?;
         }
@@ -117,13 +125,22 @@ pub(crate) fn findings(
 }
 
 fn title(finding: &Finding) -> String {
-    match (finding.problem, &finding.example) {
-        (Problem::Undefined, _) => "Used, defined nowhere".to_owned(),
-        (Problem::Undocumented, Some(example)) => format!("Missing from {}", escape(example)),
-        (Problem::Undocumented, None) => "Missing from the example file".to_owned(),
-        (Problem::Unused, _) => "Defined, never used".to_owned(),
-        (Problem::Duplicate, _) => "Defined twice".to_owned(),
-    }
+    let what = match (finding.problem, &finding.example) {
+        (Problem::Undefined, _) => "missing".to_owned(),
+        (Problem::Undocumented, Some(example)) => format!("missing from {}", escape(example)),
+        (Problem::Undocumented, None) => "missing from the example file".to_owned(),
+        (Problem::Unused, _) => return "Defined, no use found".to_owned(),
+        (Problem::Duplicate, _) if finding.is_certain => {
+            return "Defined twice with different values".to_owned();
+        }
+        (Problem::Duplicate, _) => return "Defined twice".to_owned(),
+    };
+    let how = if finding.is_certain {
+        "Required and"
+    } else {
+        "Possibly"
+    };
+    format!("{how} {what}")
 }
 
 fn shown(places: &[Place]) -> String {

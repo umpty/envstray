@@ -38,7 +38,7 @@ fn element(tokens: &Tokens<'_>, index: usize, end: usize, facts: &mut Facts) {
         return;
     }
     let is_tested = tokens.text(end) == "." && TESTS.contains(&tokens.text(end + 1));
-    let need = is_tested.then_some(Need::Optional);
+    let need = is_tested.then(|| tokens.need_of_asked(index, end));
     tokens.add_key(facts, key, (index, end), need);
 }
 
@@ -62,7 +62,7 @@ fn call(tokens: &Tokens<'_>, index: usize, method: &str, facts: &mut Facts) {
             let need = if has_fallback {
                 Need::Optional
             } else {
-                Need::Plain
+                Need::Strict
             };
             tokens.add_key(facts, first, (index, end), Some(need));
         }

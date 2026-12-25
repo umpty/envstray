@@ -12,9 +12,13 @@ use crate::problem::{Note, slashes};
 use crate::read::{self, Facts, Need, Read, is_name};
 use crate::shell;
 use crate::source::Source;
+use crate::walk::Listing;
 
-/// Larger files are data or made by a program.
+/// Larger files are data, when nothing says that they are more.
 const MAX_SIZE: u64 = 4 * 1024 * 1024;
+/// Code and env files may be larger, when a program has written them. More than
+/// this does not fit into the memory of a small runner many times.
+const MAX_CODE_SIZE: u64 = 32 * 1024 * 1024;
 /// Nobody writes lines like this by hand. Bundlers do.
 const LONGEST_LINE: usize = 5000;
 /// How much of a file is searched for a zero byte, which text has none of.
@@ -29,6 +33,8 @@ pub(crate) struct FileFacts {
     pub(crate) is_aside: bool,
     /// Whether it is an env file that everybody gets, because git has it.
     pub(crate) is_shared: bool,
+    /// Whether it is an env file that only this machine has.
+    pub(crate) is_private: bool,
     pub(crate) facts: Facts,
     pub(crate) definitions: Vec<Definition>,
     /// Names that an example mentions in a comment.
@@ -44,17 +50,31 @@ pub(crate) enum Content {
     Binary,
 }
 
-pub(crate) fn content(path: &Path) -> io::Result<Content> {
-    let file = File::open(path)?;
+/// Reads a file that is of this kind by its name.
+pub(crate) fn content(path: &Path, kind: Kind) -> io::Result<Content> {
+    let limit = if kind == Kind::Other {
+        MAX_SIZE
+    } else {
+        MAX_CODE_SIZE
+    };
     let mut bytes = Vec::new();
-    file.take(MAX_SIZE + 1).read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > MAX_SIZE {
-        return Ok(Content::TooLarge);
-    }
+    File::open(path)?.take(limit + 1).read_to_end(&mut bytes)?;
     if memchr::memchr(0, &bytes[..bytes.len().min(PROBE)]).is_some() {
         return Ok(Content::Binary);
     }
-    Ok(Content::Text(Source::new(&bytes)))
+    if bytes.len() as u64 <= limit {
+        return Ok(Content::Text(Source::new(&bytes)));
+    }
+    // No part of the program is that large in lines that people write.
+    let is_bundle = kind == Kind::Code(Language::JavaScript)
+        && bytes
+            .split(|byte| *byte == b'\n')
+            .any(|line| line.len() > LONGEST_LINE);
+    if kind == Kind::Other || is_bundle {
+        Ok(Content::TooLarge)
+    } else {
+        Err(io::Error::other("larger than 32 MiB"))
+    }
 }
 
 pub(crate) fn kind_of(path: &str, source: &Source) -> Kind {
@@ -73,12 +93,18 @@ pub(crate) fn kind_of(path: &str, source: &Source) -> Kind {
 }
 
 /// Reads the file at `path` below `root`.
-pub(crate) fn read_file(root: &Path, path: &PathBuf, is_shared: bool) -> io::Result<FileFacts> {
+pub(crate) fn read_file(root: &Path, path: &PathBuf, listing: &Listing) -> io::Result<FileFacts> {
     let name = slashes(path);
+    let kind = kind::of(&name, "");
+    let is_in_git = listing.shared.contains(path);
+    let is_for_everybody = kind::is_for_everybody(&name);
+    // Without git the name has to tell.
+    let is_public = is_in_git && (listing.knows_git || kind == Kind::Example || is_for_everybody);
     let mut found = FileFacts {
-        kind: kind::of(&name, ""),
+        kind,
         is_aside: kind::is_aside(&name),
-        is_shared: is_shared && kind::is_for_everybody(&name),
+        is_shared: is_in_git && is_for_everybody,
+        is_private: matches!(kind, Kind::Env | Kind::Example) && !is_public,
         path: name,
         facts: Facts::default(),
         definitions: Vec::new(),
@@ -89,12 +115,10 @@ pub(crate) fn read_file(root: &Path, path: &PathBuf, is_shared: bool) -> io::Res
     if found.kind == Kind::Ignored {
         return Ok(found);
     }
-    let source = match content(&root.join(path))? {
+    let source = match content(&root.join(path), kind)? {
         Content::Text(source) => source,
         Content::TooLarge => {
-            if !matches!(found.kind, Kind::Other) && !found.is_aside {
-                found.notes.push(Note::TooLarge(path.clone()));
-            }
+            found.notes.push(Note::TooLarge(path.clone()));
             found.kind = Kind::Ignored;
             return Ok(found);
         }
@@ -170,6 +194,7 @@ impl FileFacts {
                 block: 0,
                 is_own: true,
                 is_doubtful: entry.is_doubtful,
+                is_changed: entry.is_changed,
             })
             .collect();
         self.commented = file.commented;

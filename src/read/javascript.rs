@@ -358,6 +358,8 @@ impl<'a> Reader<'a> {
         }
         let need = if tokens.text(open + 2) == "," {
             Need::Optional
+        } else if tokens.text(index) == "getOrThrow" {
+            Need::Strict
         } else {
             tokens.need(tokens.start_of_chain(index), close + 1)
         };
@@ -427,6 +429,8 @@ impl<'a> Reader<'a> {
                 || to == from + 3 && self.is_optional_type(self.tokens.text(from + 2));
             let need = if is_optional {
                 Need::Optional
+            } else if self.has_schema {
+                Need::Strict
             } else {
                 Need::Plain
             };

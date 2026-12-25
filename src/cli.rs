@@ -8,7 +8,7 @@ use std::process::ExitCode;
 
 use clap::{Args, ColorChoice, CommandFactory, Parser, Subcommand, ValueEnum};
 
-use crate::check::{Problem as Wrong, Rules, check};
+use crate::check::{Finding, Problem as Wrong, Rules, check};
 use crate::example;
 use crate::pattern::Pattern;
 use crate::problem::{Note, escape};
@@ -27,8 +27,8 @@ Examples:
   envstray list --name 'STRIPE_*'
 
 Exit codes:
-  0  nothing wrong, or done
-  1  check found something, or another command failed
+  0  nothing is certainly wrong, or done
+  1  check found something certain, or another command failed
   2  wrong usage
   3  check could not read everything";
 
@@ -36,30 +36,40 @@ const CHECK_HELP: &str = "\
 A variable is reported as:
   undefined     code uses it without a fallback, and nothing defines it
   undocumented  code uses it without a fallback, and the example file lacks it
-  unused        an env file, a Compose file or a workflow defines it, and
-                nothing uses it
+  unused        an env file, a Compose file or a workflow defines it, and no use
+                of it was found
   duplicate     one file defines it twice
+
+A finding is certain when reading the variable fails without it, when the code
+or a Compose file stops without it, or when a file gives it two different
+values. Everything else is possible: the code may be able to do without.
+
+What only a file that git ignores defines, such as .env, counts as undefined,
+because nobody else has that file.
 
 With --json every line is one object:
   problem      one of the four words above
   name         the variable
+  certain      whether it is certain
   optional     whether the code has a fallback, which only --optional reports
   uses         path and line of every use that the problem is about
-  definitions  path and line of every definition
+  definitions  path and line of every definition. Of an undefined variable,
+               those that do not count
   example      the example file that lacks it, or null
   similar      a defined name that looks like it, or null
 
 No value of a variable is ever printed.
 
 Exit codes:
-  0  nothing wrong
-  1  something found
+  0  nothing certain found
+  1  something certain found, or with --strict something possible. What is
+     only unused never counts
   2  wrong usage
   3  not everything could be read
 
 Examples:
   envstray check
-  envstray check --only undefined --ignore 'LEGACY_*' apps/web";
+  envstray check --strict --ignore 'LEGACY_*' apps/web";
 
 const LIST_HELP: &str = "\
 With --json every line is one object:
@@ -77,9 +87,10 @@ Example:
   envstray list --name 'STRIPE_*'";
 
 const EXAMPLE_HELP: &str = "\
-Every name is added without a value, below the path of a file that uses it. What
-is in the example file stays as it is. A project with several example files gets
-each name in the nearest one. Without any, .env.example is made.
+Every name that the code needs is added without a value, below the path of a
+file that uses it. What is in the example file stays as it is. A project with
+several example files gets each name in the nearest one. Without any,
+.env.example is made. --dry-run fails where the real run would.
 
 Exit codes:
   0  done
@@ -132,6 +143,9 @@ struct Check {
     /// Also report variables that the code has a fallback for
     #[arg(long)]
     optional: bool,
+    /// Exit with 1 for what is possibly missing too
+    #[arg(long)]
+    strict: bool,
     /// Leave out variables with this name. * and ? are wildcards
     #[arg(long, value_name = "NAME")]
     ignore: Vec<Pattern>,
@@ -303,7 +317,10 @@ impl Selection {
         };
         project.problems.iter().for_each(complain);
         for note in &project.notes {
-            let is_worth_it = !matches!(note, Note::Computed(..) | Note::Data(..));
+            let is_worth_it = !matches!(
+                note,
+                Note::Computed(..) | Note::Data(..) | Note::TooLarge(..)
+            );
             if self.verbose || (is_worth_it && !self.quiet) {
                 complain(note);
             }
@@ -323,7 +340,7 @@ fn format(is_json: bool, is_colored: bool) -> Format {
 
 fn run_check(options: &Check, is_colored: bool) -> io::Result<u8> {
     let (project, is_complete) = options.selection.read();
-    let Some(mut project) = project else {
+    let Some(project) = project else {
         return Ok(NOT_FINISHED);
     };
     let rules = Rules {
@@ -331,13 +348,16 @@ fn run_check(options: &Check, is_colored: bool) -> io::Result<u8> {
         ignore: options.ignore.clone(),
         only: options.only.clone(),
     };
-    let result = check(&mut project, &rules);
+    let result = check(&project, &rules);
+    let fails = |finding: &Finding| {
+        finding.is_certain || options.strict && finding.problem != Wrong::Unused
+    };
     let code = if !is_complete {
         NOT_FINISHED
-    } else if result.findings.is_empty() {
-        0
-    } else {
+    } else if result.findings.iter().any(fails) {
         FOUND
+    } else {
+        0
     };
     let mut out = BufWriter::new(io::stdout().lock());
     let written = report::findings(&mut out, &result.findings, format(options.json, is_colored))
@@ -350,7 +370,7 @@ fn run_check(options: &Check, is_colored: bool) -> io::Result<u8> {
     if !options.selection.quiet {
         complain(&format!(
             "{} with {} in {}",
-            count(result.findings.len(), "problem"),
+            problems(&result.findings),
             count(project.variables.len(), "variable"),
             count(project.count(), "file"),
         ));
@@ -359,6 +379,9 @@ fn run_check(options: &Check, is_colored: bool) -> io::Result<u8> {
                 "{} with a fallback left out, --optional shows them",
                 count(result.optional, "variable")
             ));
+        }
+        if options.selection.verbose {
+            result.assumed.iter().for_each(complain);
         }
     }
     Ok(code)
@@ -395,16 +418,15 @@ fn run_example(options: &Complete) -> io::Result<u8> {
         ignore: options.ignore.clone(),
         only: Vec::new(),
     };
-    let findings = check(&mut project, &rules).findings;
     let mut code = if is_complete { 0 } else { FAILED };
     let mut total = 0;
-    for addition in example::plan(&project, &findings) {
-        let (verb, names) = if options.dry_run {
-            ("would add", Ok(addition.names.clone()))
-        } else {
-            ("added", example::write(project.root(), &addition))
-        };
-        match names {
+    let verb = if options.dry_run {
+        "would add"
+    } else {
+        "added"
+    };
+    for addition in example::plan(&mut project, &rules) {
+        match example::write(project.root(), &addition, options.dry_run) {
             Ok(names) => {
                 total += names.len();
                 let mut out = io::stdout().lock();
@@ -422,6 +444,22 @@ fn run_example(options: &Complete) -> io::Result<u8> {
         complain(&"nothing is missing");
     }
     Ok(code)
+}
+
+/// `2 certain and 1 possible problem`
+fn problems(findings: &[Finding]) -> String {
+    let certain = findings.iter().filter(|finding| finding.is_certain).count();
+    match (certain, findings.len() - certain) {
+        (0, 0) => count(0, "problem"),
+        (0, possible) => count(possible, "possible problem"),
+        (certain, 0) => count(certain, "certain problem"),
+        (certain, possible) => {
+            format!(
+                "{certain} certain and {}",
+                count(possible, "possible problem")
+            )
+        }
+    }
 }
 
 /// `1 file` or `2 files`.

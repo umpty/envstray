@@ -12,7 +12,7 @@ pub(super) fn read(tokens: &Tokens<'_>, facts: &mut Facts) {
         match word {
             "class" => class(tokens, index, facts),
             "envvar" if tokens.text(index + 1) == "=" => flag(tokens, index + 2, facts),
-            "env" | "config" => settings(tokens, index, facts),
+            "env" | "config" => settings(tokens, index, names.has_library, facts),
             _ => {}
         }
         let is_member = index > 1 && tokens.text(index - 1) == ".";
@@ -37,6 +37,9 @@ struct Names<'a> {
     modules: Vec<&'a str>,
     functions: Vec<&'a str>,
     environments: Vec<&'a str>,
+    /// Whether `env("NAME")` comes from a library that fails without the
+    /// variable.
+    has_library: bool,
 }
 
 impl<'a> Names<'a> {
@@ -45,8 +48,14 @@ impl<'a> Names<'a> {
             modules: vec!["os"],
             functions: Vec::new(),
             environments: Vec::new(),
+            has_library: false,
         };
         for index in 0..tokens.len() {
+            names.has_library |=
+                matches!(
+                    tokens.text(index),
+                    "environ" | "environs" | "decouple" | "starlette"
+                ) && matches!(tokens.text(index.wrapping_sub(1)), "import" | "from");
             if tokens.are(index, &["import", "os", "as"]) {
                 names.modules.extend(tokens.word(index + 3));
             } else if tokens.are(index, &["from", "os", "import"]) {
@@ -118,7 +127,7 @@ fn environment(tokens: &Tokens<'_>, start: usize, end: usize, facts: &mut Facts)
             }
             return;
         }
-        let need = Some(Need::Plain);
+        let need = Some(Need::Strict);
         tokens.add_key(facts, end + 1, (start, close + 1), need);
         return;
     }
@@ -171,7 +180,7 @@ fn flag(tokens: &Tokens<'_>, value: usize, facts: &mut Facts) {
 /// `env("NAME")`, `env.bool("NAME", default=False)` and `config("NAME")` of
 /// django-environ, environs, python-decouple and Starlette, and the defaults in
 /// `env = environ.Env(NAME=(bool, False))`.
-fn settings(tokens: &Tokens<'_>, index: usize, facts: &mut Facts) {
+fn settings(tokens: &Tokens<'_>, index: usize, has_library: bool, facts: &mut Facts) {
     if index > 1 && tokens.text(index - 1) == "." && tokens.text(index - 2) != "self" {
         return;
     }
@@ -208,6 +217,8 @@ fn settings(tokens: &Tokens<'_>, index: usize, facts: &mut Facts) {
     });
     let need = if has_default {
         Need::Optional
+    } else if has_library {
+        Need::Strict
     } else {
         tokens.need(index, close + 1)
     };
@@ -309,7 +320,7 @@ fn fields(tokens: &Tokens<'_>, at: usize, field: &str, class: &mut Class) {
     let need = if has_default || names.len() > 1 {
         Need::Optional
     } else {
-        Need::Plain
+        Need::Strict
     };
     let line = tokens.line(at);
     let is_alias = !names.is_empty();

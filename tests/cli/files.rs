@@ -206,7 +206,7 @@ fn what_deployment_files_provide_is_not_missing() {
         (
             "package.json",
             "{\"keywords\": [\"TABLE_NAME\"]}",
-            &["undocumented TABLE_NAME"],
+            &["undefined TABLE_NAME"],
         ),
         (
             "turbo.json",

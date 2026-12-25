@@ -20,7 +20,9 @@ pub enum Need {
     Optional,
     /// The code uses the value as it is.
     Plain,
-    /// The code stops without it.
+    /// Reading it fails when it is missing, as `os.environ["NAME"]` does.
+    Strict,
+    /// The code tests whether it is there, and stops when it is not.
     Required,
 }
 
@@ -60,6 +62,8 @@ pub(crate) struct Call {
     pub(crate) function: String,
     pub(crate) argument: usize,
     pub(crate) has_more: bool,
+    /// Whether it runs whenever the code around it does.
+    pub(crate) is_sure_to_run: bool,
     pub(crate) read: Read,
 }
 
@@ -86,6 +90,8 @@ pub struct Facts {
     /// What looks like a read in the value of a variable, and may be a part of a
     /// password. Nobody may see it unless another file has the name.
     pub in_values: Vec<Read>,
+    /// Reads in a step of a workflow of what only other steps are given.
+    pub out_of_reach: Vec<Read>,
     pub sets: Vec<Set>,
     /// Lines that read a variable whose name is only known when the code runs.
     pub computed: Vec<u32>,
@@ -97,14 +103,14 @@ pub struct Facts {
     pub endings: Vec<String>,
     /// Reads of the variable that a constant names.
     pub(crate) by_constant: Vec<Read>,
+    /// Sets of the variable that a constant names.
+    pub(crate) sets_by_constant: Vec<Set>,
     pub(crate) constants: Vec<(String, String)>,
     pub(crate) helpers: Vec<Helper>,
     pub(crate) calls: Vec<Call>,
     pub(crate) classes: Vec<Class>,
     /// What a schema for the whole environment says about a name.
     pub(crate) declared: Vec<(String, Need)>,
-    /// Whether a library turns names of fields into names of variables.
-    pub(crate) maps_fields: bool,
 }
 
 /// Reads the code between two offsets of a file.

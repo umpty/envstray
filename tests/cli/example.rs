@@ -16,14 +16,14 @@ fn makes_a_file_without_values() {
         ),
     ]);
     let run = tree.run(&["example"]);
-    // `.env` defines two of them, so only an example file can lack them.
-    assert_eq!(run.stdout, "added TOKEN_ID to .env.example\n");
-    let run = tree.run(&["example"]);
     assert_eq!(
         run.stdout,
-        "added API_HOST to .env.example\nadded STRIPE_KEY to .env.example\n"
+        "added API_HOST to .env.example\nadded STRIPE_KEY to .env.example\nadded TOKEN_ID to .env.example\n"
     );
     assert_eq!(run.code, Some(0));
+    assert!(!tree.read(".env.example").contains("sk_live"));
+    let run = tree.run(&["example"]);
+    assert_eq!(run.stderr, "envstray: nothing is missing\n");
 }
 
 #[test]
@@ -124,14 +124,14 @@ fn a_file_that_cannot_be_written_is_told() {
 
 #[cfg(unix)]
 #[test]
-fn a_link_out_of_the_project_is_not_followed_for_writing() {
+fn a_link_is_not_followed_for_writing() {
     let outside = Tree::new(&[("shared", "OTHER=\n")]);
     let tree = Tree::new(&[("a.js", CODE)]);
     std::os::unix::fs::symlink(outside.path("shared"), tree.path(".env.example")).unwrap();
     let run = tree.run(&["example"]);
     assert_eq!(run.code, Some(1));
     assert!(
-        run.stderr.contains("a link that leads out"),
+        run.stderr.contains("not changed, because it is a link"),
         "{}",
         run.stderr
     );
@@ -154,4 +154,105 @@ fn many_runs_at_once_add_each_name_once() {
     }
     let text = tree.read(".env.example");
     assert_eq!(text.matches("STRIPE_KEY=").count(), 1, "{text}");
+}
+
+#[test]
+fn everything_is_added_in_one_run() {
+    let compose = "services:\n  a:\n    build: .\n    environment:\n      IN_COMPOSE: 1\n";
+    for env in [".env", ".env.production"] {
+        let tree = Tree::new(&[
+            (
+                "a.js",
+                "f(process.env.API_HOST, process.env.API_KEY, process.env.IN_COMPOSE)\n",
+            ),
+            (env, "API_HOST=1\n"),
+            (".gitignore", ".env\n"),
+            ("compose.yaml", compose),
+        ]);
+        let run = tree.run(&["example"]);
+        // `.env.production` is for everybody and shows the name already.
+        let expected = if env == ".env" { 3 } else { 2 };
+        assert_eq!(run.stdout.lines().count(), expected, "{}", run.stdout);
+        assert_eq!(
+            tree.run(&["example"]).stderr,
+            "envstray: nothing is missing\n"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_dry_run_fails_where_the_real_one_does() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let is_root = {
+        let tree = Tree::new(&[("a", "")]);
+        fs::set_permissions(tree.path("a"), fs::Permissions::from_mode(0o000)).unwrap();
+        fs::read(tree.path("a")).is_ok()
+    };
+    for (name, message) in [
+        ("quote", ".env.example:1: not changed, because the quote"),
+        ("read only", "cannot write .env.example: Permission denied"),
+        ("link", ".env.example: not changed, because it is a link"),
+        (
+            "dangling",
+            ".env.example: not changed, because it is a link",
+        ),
+        ("directory", "cannot write .env.example"),
+        ("read only root", "cannot write .env.example"),
+    ] {
+        if is_root && name.starts_with("read only") {
+            continue;
+        }
+        let tree = Tree::new(&[("a.js", CODE), ("settings", "OTHER=\n")]);
+        let path = tree.path(".env.example");
+        match name {
+            "quote" => tree.write(".env.example", b"TEXT='open\n"),
+            "read only" => {
+                tree.write(".env.example", b"");
+                fs::set_permissions(&path, fs::Permissions::from_mode(0o444)).unwrap();
+            }
+            "link" => symlink("settings", &path).unwrap(),
+            "dangling" => symlink("nowhere", &path).unwrap(),
+            "directory" => fs::create_dir(&path).unwrap(),
+            _ => {
+                let mode = fs::Permissions::from_mode(0o555);
+                fs::set_permissions(tree.path("."), mode).unwrap();
+            }
+        }
+        for arguments in [&["example", "--dry-run"][..], &["example"]] {
+            let run = tree.run(arguments);
+            assert_eq!(
+                (run.code, run.stdout.as_str()),
+                (Some(1), ""),
+                "{name} {arguments:?}"
+            );
+            assert!(
+                run.stderr.contains(message),
+                "{name} {arguments:?} {}",
+                run.stderr
+            );
+        }
+        fs::set_permissions(tree.path("."), fs::Permissions::from_mode(0o755)).unwrap();
+    }
+}
+
+#[test]
+fn a_run_waits_for_another_program_with_the_lock() {
+    use std::io::Write;
+    use std::time::Duration;
+    let tree = Tree::new(&[("a.js", CODE), (".env.example", "OTHER=\n")]);
+    let mut file = fs::OpenOptions::new()
+        .append(true)
+        .open(tree.path(".env.example"))
+        .unwrap();
+    file.lock().unwrap();
+    let mut child = tree.command(&["example", "--quiet"]).spawn().unwrap();
+    std::thread::sleep(Duration::from_secs(1));
+    assert!(child.try_wait().unwrap().is_none(), "it did not wait");
+    file.write_all(b"STRIPE_KEY=\n").unwrap();
+    file.unlock().unwrap();
+    assert!(child.wait().unwrap().success());
+    let text = tree.read(".env.example");
+    assert_eq!(text.matches("STRIPE_KEY=").count(), 1, "{text}");
+    assert_eq!(text.matches("API_HOST=").count(), 1, "{text}");
 }
