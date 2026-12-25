@@ -19,6 +19,8 @@ Only a certain finding makes `check` exit with 1. It counts as wrong when its cl
 
 The aim is that fewer than one in ten certain findings is wrong. Rounds 6 to 12 missed it. Before round 13 a rule was added: a variable is only missing for certain where the project has an env file that everybody gets, such as `.env.example`, in a directory above the code. Most of what was wrong came from projects without one, which never said what they need. In round 13 both certain findings were right. Two are too few to say that the aim is met. They do show that it now fails a build seldom, and that most of what it finds is only shown as possible.
 
+After round 13 some rules changed, and no round was made since: code that stops where a fallback would be counts as a stop, what a script or one step of a workflow sets gives nothing to the program, and what only scripts use is shown on request. The first two make more findings certain.
+
 Two of the 50 repositories taken for round 13 had been in rounds 3 and 9 under another name. They are left out here, with the 5 findings of theirs that were in the sample. Neither had a certain finding. One repository of round 11 had been in round 9 in the same way.
 
 In rounds 8, 9 and 10 one finding each is a matter of opinion: the variable is set by the platform that the program is made for. They are counted as right.
