@@ -234,9 +234,10 @@ pub(crate) fn code_regions(language: Language, text: &str) -> Vec<(usize, usize)
         let (_, skipped, close) = marks[which];
         let start = at + skipped;
         let end = find(start, close).unwrap_or(text.len());
-        // `<%# comment %>`, and a comment of the file around it.
-        let is_comment =
-            text[start..].starts_with('#') || language == Language::Ruby && is_after_hash(text, at);
+        // `<%# comment %>`, `<%%` that stands for a `<%` in the output, and a
+        // comment of the file around it.
+        let is_comment = text[start..].starts_with(['#', '%'])
+            || language == Language::Ruby && is_after_hash(text, at);
         if !is_comment {
             regions.push((start, end));
         }

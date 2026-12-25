@@ -141,8 +141,15 @@ impl Project {
     pub(crate) fn nearest_example(&self, path: &str) -> Option<&Example> {
         let mut nearest: Option<&Example> = None;
         for example in &self.examples {
-            let is_nearer =
-                nearest.is_none_or(|nearest| example.directory.len() > nearest.directory.len());
+            // Of two in one directory, `.env.example` is meant and not
+            // `.env.mail.example`.
+            let rank = |example: &Example| {
+                (
+                    example.directory.len(),
+                    std::cmp::Reverse(example.path.len()),
+                )
+            };
+            let is_nearer = nearest.is_none_or(|nearest| rank(example) > rank(nearest));
             if is_nearer && is_above(&example.directory, path) {
                 nearest = Some(example);
             }
@@ -155,7 +162,7 @@ impl Project {
                         *package == example.directory || is_above(package, &example.path)
                     })
                 })
-                .min_by_key(|example| example.path.matches('/').count())
+                .min_by_key(|example| (example.path.matches('/').count(), example.path.len()))
         })
     }
 
@@ -206,6 +213,7 @@ impl Project {
         let by = match file.kind {
             Kind::Env | Kind::Example => By::EnvFile,
             _ if file.is_aside => By::Aside,
+            Kind::Compose if kind::is_in_catalogue(&file.path) => By::Aside,
             Kind::Compose => By::Compose,
             Kind::Shell | Kind::Workflow | Kind::GitLab => By::Script,
             _ if kind::is_script(&file.path) => By::Script,
@@ -362,19 +370,18 @@ impl Project {
             || (),
             |(), path| hits(&self.root, path, &search),
         );
-        for (pattern, is_in_code, line, path) in hits
-            .into_iter()
-            .zip(&self.files)
-            .flat_map(|(hits, path)| hits.into_iter().map(move |hit| (hit.0, hit.1, hit.2, path)))
-        {
-            let name = names[pattern % names.len()];
+        for (hits, path) in hits.iter().zip(&self.files) {
             let path = slashes(path);
-            let is_known = known.contains(&(name, path.as_str(), line));
-            if !is_known {
+            for hit in hits {
+                let name = names[hit.pattern % names.len()];
+                if known.contains(&(name, path.as_str(), hit.line)) {
+                    continue;
+                }
                 let mentions = found.entry(name.to_owned()).or_default();
-                mentions.is_in_code |= is_in_code;
-                mentions.is_in_config |= !is_in_code && !kind::is_list_of_names(&path);
-                mentions.is_deployed |= kind::is_deployment(&path);
+                mentions.is_in_code |= hit.is_code;
+                mentions.is_in_config |= !hit.is_code && !kind::is_list_of_names(&path);
+                mentions.is_deployed |=
+                    kind::is_deployment(&path) || hit.is_assigned && kind::has_commands(&path);
             }
         }
         found
@@ -409,8 +416,14 @@ pub(crate) struct Mentions {
     pub(crate) is_deployed: bool,
 }
 
-/// A pattern, whether it is in code, and the line.
-type Hit = (usize, bool, u32);
+/// One place where a name occurs.
+struct Hit {
+    pattern: usize,
+    line: u32,
+    is_code: bool,
+    /// Whether a `=` follows.
+    is_assigned: bool,
+}
 
 fn hits(root: &Path, path: &Path, search: &AhoCorasick) -> Vec<Hit> {
     let name = slashes(path);
@@ -426,7 +439,7 @@ fn hits(root: &Path, path: &Path, search: &AhoCorasick) -> Vec<Hit> {
     };
     let text = source.text();
     let bytes = text.as_bytes();
-    let words: Vec<(usize, usize)> = search
+    let words: Vec<(usize, usize, usize)> = search
         .find_iter(text)
         .filter(|found| {
             let before = found.start().checked_sub(1).map(|at| bytes[at]);
@@ -434,7 +447,7 @@ fn hits(root: &Path, path: &Path, search: &AhoCorasick) -> Vec<Hit> {
             // `\n` in a string leaves an `n` before the name.
             !before.is_some_and(is_word) && !after.is_some_and(is_word)
         })
-        .map(|found| (found.pattern().as_usize(), found.start()))
+        .map(|found| (found.pattern().as_usize(), found.start(), found.end()))
         .collect();
     if words.is_empty() {
         return Vec::new();
@@ -469,10 +482,15 @@ fn hits(root: &Path, path: &Path, search: &AhoCorasick) -> Vec<Hit> {
     };
     words
         .into_iter()
-        .filter_map(|(pattern, at)| {
+        .filter_map(|(pattern, at, end)| {
             let is_code = is_in_code(at);
             let is_mentioned = is_code || is_configuration && (is_example || !is_in_comment(at));
-            is_mentioned.then(|| (pattern, is_code, source.line(at)))
+            is_mentioned.then(|| Hit {
+                pattern,
+                line: source.line(at),
+                is_code,
+                is_assigned: bytes.get(end) == Some(&b'='),
+            })
         })
         .collect()
 }

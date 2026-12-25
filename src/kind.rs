@@ -203,7 +203,7 @@ pub(crate) fn is_aside(path: &str) -> bool {
     let name = name.to_ascii_lowercase();
     let is_test_file = [
         ".test.", ".tests.", ".spec.", ".stories.", ".cy.", ".mock.", "_test.", "_tests.", "_spec.",
-        "_bench.", "_benchmark.",
+        "_bench.", "_benchmark.", ".fixture.",
     ]
     .iter()
     .any(|part| name.contains(part))
@@ -278,6 +278,22 @@ pub(crate) fn is_deployment(path: &str) -> bool {
         || name.starts_with("serverless.")
         || name.starts_with("wrangler.")
         || name.to_ascii_lowercase().contains("dockerfile")
+}
+
+/// Whether a Compose file is one of a collection that the program offers, whose
+/// variables somebody fills in later.
+pub(crate) fn is_in_catalogue(path: &str) -> bool {
+    path.split('/')
+        .rev()
+        .skip(1)
+        .any(|directory| matches!(directory, "templates" | "template" | "blueprints"))
+}
+
+/// Whether the file has commands that set a variable for one program, such as
+/// `"build": "NAME=1 vite build"`.
+pub(crate) fn has_commands(path: &str) -> bool {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    matches!(name, "package.json" | "Makefile" | "justfile" | "Justfile")
 }
 
 /// Whether the file only lists names for a build tool, and sets none.

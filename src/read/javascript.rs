@@ -410,6 +410,13 @@ impl<'a> Reader<'a> {
 
     fn keys(&self, open: usize, is_one_of_many: bool, facts: &mut Facts) {
         for (from, to) in self.tokens.arguments(open) {
+            // `...(isCloud && { NAME: str() })`
+            if self.tokens.text(from) == "."
+                && let Some(inner) = (from..to).find(|at| self.tokens.text(*at) == "{")
+            {
+                self.keys(inner, true, facts);
+                continue;
+            }
             let Some(name) = self.key(from) else {
                 continue;
             };

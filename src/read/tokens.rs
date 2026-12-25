@@ -408,6 +408,24 @@ impl<'a> Tokens<'a> {
             return false;
         }
         let close = self.partner(open).unwrap_or(end);
+        // `parsePort(value, 3000)`
+        let converts = {
+            let name = self.text(function).to_ascii_lowercase();
+            let is_known = matches!(name.as_str(), "parseint" | "parsefloat" | "strconv");
+            !is_known
+                && [
+                    "parse", "int", "num", "bool", "env", "value", "limit", "list",
+                ]
+                .iter()
+                .any(|part| name.contains(part))
+        };
+        let is_plain = self.literal(end + 1).is_some()
+            || self
+                .word(end + 1)
+                .is_some_and(|word| word.starts_with(|first: char| first.is_ascii_digit()));
+        if converts && is_plain && matches!(self.text(end + 2), ")" | ",") {
+            return true;
+        }
         let has_default = (end..close.min(end + CLOSE_BY)).any(|at| {
             let text = self.text(at).to_ascii_lowercase();
             text.contains("default") || text.contains("fallback")
@@ -574,10 +592,15 @@ impl<'a> Tokens<'a> {
         let mut target = equal.checked_sub(1)?;
         if self.text(target) == ":" {
             target = target.checked_sub(1)?;
-        } else if self.language != Language::Go {
+        } else if matches!(
+            self.language,
+            Language::JavaScript | Language::Rust | Language::Python
+        ) {
             // `name: string | undefined = value`
+            let is_one_line = self.language == Language::Python;
             let typed = (target.saturating_sub(CLOSE_BY)..target)
                 .rev()
+                .take_while(|at| !(is_one_line && self.is_line_start(at + 1)))
                 .take_while(|at| !matches!(self.text(*at), ";" | "," | "(" | "{" | "}" | "="))
                 .find(|at| self.text(*at) == ":");
             if let Some(colon) = typed {
@@ -588,8 +611,11 @@ impl<'a> Tokens<'a> {
         // `(key = ENV["KEY"]).present?`, and `if ($key = getenv("KEY"))` in PHP
         if target > 0 && self.text(target - 1) == "(" && self.text(end) == ")" {
             let is_asked = self.text(end + 1) == "." && ASKS.contains(&self.text(end + 2));
-            let is_condition =
-                target > 1 && matches!(self.text(target - 2), "if" | "while" | "elseif");
+            let is_condition = target > 1
+                && matches!(
+                    self.text(target - 2),
+                    "if" | "while" | "elseif" | "not" | "elif"
+                );
             if is_asked || is_condition {
                 return Some(Need::Optional);
             }
@@ -639,6 +665,9 @@ impl<'a> Tokens<'a> {
             };
             match token.kind {
                 Kind::Text => self.read_text(index, token.text, facts),
+                Kind::Mixed if is_loud_name(token.text) && token.text.ends_with('_') => {
+                    facts.prefixes.push(token.text.to_owned());
+                }
                 Kind::Word => {
                     if token.text == "env" {
                         self.read_env_object(index, facts);

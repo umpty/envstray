@@ -38,6 +38,7 @@ fn code_between_marks_is_read() {
             "<p>it's</p>\n@if(env('A_KEY') !== '')\nenv('B_KEY')",
             "A_KEY",
         ),
+        ("a.yml.erb", "a: <%%= ENV['A_KEY'] %>", ""),
         ("a.blade.php", "@php $a = env('A_KEY'); @endphp", "A_KEY"),
         (
             "services.php",
@@ -198,6 +199,16 @@ fn what_deployment_files_provide_is_not_missing() {
             &["undocumented TABLE_NAME"],
         ),
         (
+            "package.json",
+            "{\"scripts\": {\"build\": \"TABLE_NAME=1 vite build\"}}",
+            &[],
+        ),
+        (
+            "package.json",
+            "{\"keywords\": [\"TABLE_NAME\"]}",
+            &["undocumented TABLE_NAME"],
+        ),
+        (
             "turbo.json",
             "{\"globalEnv\": [\"TABLE_NAME\"]}",
             &["undefined TABLE_NAME"],
@@ -294,6 +305,15 @@ fn compose_files_can_have_any_name() {
 }
 
 #[test]
+fn a_collection_of_compose_files_needs_nothing() {
+    let compose = "services:\n  a:\n    image: a:${A_KEY}\n";
+    let tree = Tree::new(&[("templates/shop.yaml", compose)]);
+    assert_eq!(tree.findings(&["--optional"]), [""; 0]);
+    let tree = Tree::new(&[("stacks/shop.yaml", compose)]);
+    assert_eq!(tree.findings(&[]), ["undefined A_KEY"]);
+}
+
+#[test]
 fn a_reading_of_a_part_of_the_file_does_not_hide_the_rest() {
     let code = "\
 delete process.env.GONE;
@@ -328,6 +348,7 @@ fn settings_libraries_of_go_and_rust_give_prefixes() {
             "a.js",
             "Object.keys(process.env).filter((name) => name.startsWith('SHOP_'))",
         ),
+        ("a.js", "limit(process.env[`SHOP_${name}`])"),
         ("a.js", "f(process.env[`${prefix}_KEY`], \"SHOP\")"),
         (
             "a.py",
