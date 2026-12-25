@@ -21,6 +21,9 @@ pub(super) fn read(tokens: &Tokens<'_>, facts: &mut Facts) {
         if let Some((name, _)) = set.and_then(|(_, rest)| rest.split_once('=')) {
             tokens.add_set(facts, name, index);
         }
+        if tokens.are(index, &["#", "["]) {
+            test(tokens, index, facts);
+        }
         let Some(word) = tokens.word(index) else {
             continue;
         };
@@ -70,6 +73,21 @@ pub(super) fn read(tokens: &Tokens<'_>, facts: &mut Facts) {
             "default" if module == "Environment" => facts.maps_fields = true,
             _ => {}
         }
+    }
+}
+
+/// Notes the lines of `#[cfg(test)] mod tests { ... }` and `#[test] fn ...`.
+fn test(tokens: &Tokens<'_>, hash: usize, facts: &mut Facts) {
+    const FAR: usize = 60;
+    let Some(close) = tokens.partner(hash + 1) else {
+        return;
+    };
+    let is_test = (hash..close).any(|at| matches!(tokens.text(at), "test" | "bench"))
+        && !(hash..close).any(|at| tokens.text(at) == "not");
+    let open = (close..close + FAR).find(|at| matches!(tokens.text(*at), "{" | ";"));
+    let end = open.and_then(|open| tokens.partner(open));
+    if let Some(end) = end.filter(|_| is_test) {
+        facts.tests.push((tokens.line(hash), tokens.line(end)));
     }
 }
 

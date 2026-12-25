@@ -211,13 +211,21 @@ impl Project {
             _ if kind::is_script(&file.path) => By::Script,
             _ => By::Program,
         };
-        for read in needs_per_file(&file.facts.reads) {
-            let variable = self.variables.entry(read.name).or_default();
-            variable.uses.push(Use {
-                place: place(read.line),
-                need: read.need,
-                by,
-            });
+        let is_in_test = |read: &Read| {
+            let mut tests = file.facts.tests.iter();
+            tests.any(|(first, last)| (*first..=*last).contains(&read.line))
+        };
+        let (tests, others): (Vec<Read>, Vec<Read>) =
+            file.facts.reads.iter().cloned().partition(is_in_test);
+        for (reads, by) in [(others, by), (tests, By::Aside)] {
+            for read in needs_per_file(&reads) {
+                let variable = self.variables.entry(read.name).or_default();
+                variable.uses.push(Use {
+                    place: place(read.line),
+                    need: read.need,
+                    by,
+                });
+            }
         }
         let origin = match file.kind {
             Kind::Example => Origin::Example,
@@ -229,10 +237,11 @@ impl Project {
             let variable = self.variables.entry(definition.name.clone()).or_default();
             let place = place(definition.line);
             // Compose services can share a block of definitions.
-            let is_known = variable
-                .definitions
-                .iter()
-                .any(|known| known.place == place && definition.block == usize::MAX);
+            let is_known = definition.block == usize::MAX
+                && variable
+                    .definitions
+                    .iter()
+                    .any(|known| known.place == place);
             if is_known {
                 continue;
             }
@@ -336,6 +345,16 @@ impl Project {
         else {
             return found;
         };
+        let known: HashSet<(&str, &str, u32)> = names
+            .iter()
+            .filter_map(|name| Some((*name, self.variables.get(*name)?)))
+            .flat_map(|(name, variable)| {
+                let definitions = variable.definitions.iter().map(|defined| &defined.place);
+                let uses = variable.uses.iter().map(|used| &used.place);
+                let places = definitions.chain(uses);
+                places.map(move |place| (name, place.path.as_str(), place.line))
+            })
+            .collect();
         let threads = self.threads.unwrap_or(NonZeroUsize::MIN);
         let hits = map(
             threads,
@@ -350,12 +369,7 @@ impl Project {
         {
             let name = names[pattern % names.len()];
             let path = slashes(path);
-            let is_here = |place: &Place| place.line == line && place.path == path;
-            let is_known = self.variables.get(name).is_some_and(|variable| {
-                let definitions = variable.definitions.iter().map(|defined| &defined.place);
-                let uses = variable.uses.iter().map(|used| &used.place);
-                definitions.chain(uses).any(is_here)
-            });
+            let is_known = known.contains(&(name, path.as_str(), line));
             if !is_known {
                 let mentions = found.entry(name.to_owned()).or_default();
                 mentions.is_in_code |= is_in_code;

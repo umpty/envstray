@@ -45,7 +45,8 @@ const PROSE: [&str; 22] = [
     "map", "snap", "patch", "diff", "log", "sql", "ipynb", "css", "scss",
 ];
 
-fn extension(name: &str) -> &str {
+/// What comes after the last dot of a name.
+pub(crate) fn extension(name: &str) -> &str {
     name.rsplit_once('.').map_or("", |(_, extension)| extension)
 }
 
@@ -200,11 +201,12 @@ pub(crate) fn is_example(path: &str) -> bool {
 pub(crate) fn is_aside(path: &str) -> bool {
     let (directories, name) = path.rsplit_once('/').unwrap_or(("", path));
     let name = name.to_ascii_lowercase();
-    let is_test_file = [".test.", ".spec.", ".stories.", ".cy."]
-        .iter()
-        .any(|part| name.contains(part))
-        || name.contains("_test.")
-        || name.contains("_spec.")
+    let is_test_file = [
+        ".test.", ".tests.", ".spec.", ".stories.", ".cy.", ".mock.", "_test.", "_tests.", "_spec.",
+        "_bench.", "_benchmark.",
+    ]
+    .iter()
+    .any(|part| name.contains(part))
         || name.starts_with("test_")
         || ["jest", "vitest", "playwright", "cypress", "nyc", "karma"]
             .iter()
@@ -214,8 +216,18 @@ pub(crate) fn is_aside(path: &str) -> bool {
             })
         || matches!(
             name.as_str(),
-            "conftest.py" | "phpunit.xml" | "phpunit.xml.dist"
-        );
+            "conftest.py"
+                | "phpunit.xml"
+                | "phpunit.xml.dist"
+                | "mock.ts"
+                | "mock.js"
+                | "tests.rs"
+                | "bench.rs"
+                | "tests.py"
+        )
+        // `database.yml.example` is copied and changed.
+        || env_kind(&name).is_none()
+            && matches!(extension(&name), "example" | "sample" | "dist" | "template");
     is_test_file
         || directories.split('/').any(|directory| {
             let directory = directory.to_ascii_lowercase();
@@ -229,6 +241,7 @@ pub(crate) fn is_aside(path: &str) -> bool {
                     | "testing"
                     | "testdata"
                     | "fixtures"
+                    | "mocks"
                     | "cypress"
                     | "playwright"
                     | "samples"

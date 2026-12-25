@@ -86,6 +86,8 @@ pub struct Facts {
     pub sets: Vec<Set>,
     /// Lines that read a variable whose name is only known when the code runs.
     pub computed: Vec<u32>,
+    /// The first and the last line of each test inside a file with other code.
+    pub tests: Vec<(u32, u32)>,
     /// Beginnings of such names, as in `"APP_" + name`.
     pub prefixes: Vec<String>,
     /// Ends of such names, as in `name + "_KEY"`.

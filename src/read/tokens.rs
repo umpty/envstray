@@ -356,6 +356,10 @@ impl<'a> Tokens<'a> {
             {
                 end = close;
             }
+            // `limit(\n value,\n)`
+            if self.text(end) == "," && self.text(end + 1) == ")" {
+                end += 1;
+            }
             if !is_tested && self.has_other_argument(start, end) {
                 is_tested = true;
             }
@@ -568,8 +572,17 @@ impl<'a> Tokens<'a> {
             return None;
         }
         let mut target = equal.checked_sub(1)?;
-        while matches!(self.text(target), ":" | "string" | "String") {
+        if self.text(target) == ":" {
             target = target.checked_sub(1)?;
+        } else if self.language != Language::Go {
+            // `name: string | undefined = value`
+            let typed = (target.saturating_sub(CLOSE_BY)..target)
+                .rev()
+                .take_while(|at| !matches!(self.text(*at), ";" | "," | "(" | "{" | "}" | "="))
+                .find(|at| self.text(*at) == ":");
+            if let Some(colon) = typed {
+                target = colon.checked_sub(1)?;
+            }
         }
         let name = self.word(target)?;
         // `(key = ENV["KEY"]).present?`, and `if ($key = getenv("KEY"))` in PHP

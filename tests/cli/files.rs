@@ -265,6 +265,35 @@ fn a_class_is_a_schema_only_when_it_says_so() {
 }
 
 #[test]
+fn a_test_inside_a_rust_file_does_not_need_a_variable() {
+    let code = "\
+fn a() { f(env::var(\"A_KEY\").unwrap()) }
+#[cfg(not(test))]
+fn b() { f(env::var(\"B_KEY\").unwrap()) }
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn c() { f(env::var(\"C_KEY\").unwrap()) }
+}
+#[tokio::test]
+#[ignore]
+async fn d() { f(env::var(\"D_KEY\").unwrap()) }
+fn e() { f(env::var(\"E_KEY\").unwrap()) }
+";
+    let expected = ["undefined A_KEY", "undefined B_KEY", "undefined E_KEY"];
+    assert_eq!(Tree::new(&[("a.rs", code)]).findings(&[]), expected);
+}
+
+#[test]
+fn compose_files_can_have_any_name() {
+    let compose = "services:\n  a:\n    image: a:${A_KEY}\n    env_file: a/.env.example\n";
+    let tree = Tree::new(&[("stack.yml", compose), ("a/.env.example", "B_KEY=\n")]);
+    assert_eq!(tree.findings(&[]), ["undefined A_KEY"]);
+    let other = "services:\n  a: ${A_KEY}\n";
+    assert_eq!(Tree::new(&[("stack.yml", other)]).findings(&[]), [""; 0]);
+}
+
+#[test]
 fn a_reading_of_a_part_of_the_file_does_not_hide_the_rest() {
     let code = "\
 delete process.env.GONE;

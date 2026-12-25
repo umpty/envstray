@@ -7,7 +7,7 @@ A use counts as one of two kinds:
 - **Needed**: the code takes the value as it is, or stops without it. `check` reports it when nothing defines it.
 - **With a fallback**: the code has a default or tests whether the variable is there. `check` counts it, and reports it with `--optional`. One test in a file covers every use of that variable in the same file.
 
-Comments and the text inside strings never count as a use. Code in tests and examples (`tests/`, `e2e/`, `examples/`, `docs/`, `*.test.ts`, `*_test.go` and the like) shows that a variable is used, but does not make it needed.
+Comments and the text inside strings never count as a use. Code in tests and examples (`tests/`, `e2e/`, `examples/`, `docs/`, `*.test.ts`, `*_test.go`, `#[cfg(test)]` and the like) shows that a variable is used, but does not make it needed.
 
 ## JavaScript and TypeScript
 
@@ -98,6 +98,8 @@ const url = process.env.KEY ? "a" : "b";
 
 function start(key = process.env.KEY) { if (key === undefined) return; if (key === "a") throw new Error(); }
 
+function start(key: string | undefined = process.env.KEY) { return key?.trim(); }
+
 switch (process.env.KEY) { default: connect(); }
 
 const isOn = parseBoolean(process.env.KEY);
@@ -108,6 +110,8 @@ const port = Number.parseInt(process.env.KEY, 10) || 3000;
 
 const flag = (value) => z.string().default(value);
 const env = z.object({ KEY: flag("1") }).parse(process.env);
+
+const env = z.object({ KEY: flag(true).describe("a flag") }).parse(process.env);
 
 const { KEY = "none" } = process.env;
 
@@ -582,7 +586,7 @@ for KEY in a b; do echo; done
 
 ## Docker Compose
 
-Files called `compose*.yml`, `docker-compose*.yml` and the same with `.yaml`. The keys below `environment` of a service are definitions, also those merged in with `<<`. `KEY: ${KEY}`, `KEY:` and `- KEY` only hand a variable on.
+Files called `compose*.yml`, `docker-compose*.yml` and the same with `.yaml`, and any other YAML file with `services` that have an `image` or a `build`. The keys below `environment` of a service are definitions, also those merged in with `<<`. `KEY: ${KEY}`, `KEY:` and `- KEY` only hand a variable on.
 
 Needed:
 

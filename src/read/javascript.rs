@@ -515,12 +515,19 @@ impl<'a> Reader<'a> {
             "str", "bool", "num", "url", "email", "host", "port", "json", "string", "number",
         ];
         let tokens = self.tokens;
-        let is_call = tokens.text(from + 1) == "(" && tokens.partner(from + 1) == Some(to - 1);
+        let Some(close) = tokens
+            .partner(from + 1)
+            .filter(|_| tokens.text(from + 1) == "(")
+        else {
+            return false;
+        };
+        // `flag("false")`, also with `.describe(...)` and the like after it.
+        let is_call = close + 1 == to || tokens.text(close + 1) == ".";
         let name = tokens.text(from);
         is_call
             && !KNOWN.contains(&name)
-            && (to == from + 4 && tokens.text(from + 2) != "{"
-                || to == from + 3 && self.is_optional_type(name))
+            && (close == from + 3 && tokens.text(from + 2) != "{"
+                || close == from + 2 && self.is_optional_type(name))
     }
 
     /// Whether `name` stands for a type of this file that needs no value.

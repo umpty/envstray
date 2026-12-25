@@ -21,6 +21,7 @@ fn repeated_openings_take_linear_time() {
                 "/",
                 "{\"",
                 "process.env[",
+                "f(process.env.A)\n",
                 "a=process.env\n",
                 "function a(b)",
             ],

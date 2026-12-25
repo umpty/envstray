@@ -58,8 +58,16 @@ pub(crate) fn content(path: &Path) -> io::Result<Content> {
 }
 
 pub(crate) fn kind_of(path: &str, source: &Source) -> Kind {
-    let first = source.text().lines().next().unwrap_or_default();
-    kind::of(path, first)
+    let text = source.text();
+    let kind = kind::of(path, text.lines().next().unwrap_or_default());
+    let is_yaml = matches!(kind::extension(path), "yml" | "yaml");
+    let has_services = || text.starts_with("services:") || text.contains("\nservices:\n");
+    let has_programs = || text.contains("    image:") || text.contains("    build:");
+    // Compose takes a file of any name with `--file`.
+    if kind == Kind::Other && is_yaml && has_services() && has_programs() {
+        return Kind::Compose;
+    }
+    kind
 }
 
 /// Reads the file at `path` below `root`.
@@ -227,9 +235,8 @@ pub(crate) fn code_regions(language: Language, text: &str) -> Vec<(usize, usize)
         let start = at + skipped;
         let end = find(start, close).unwrap_or(text.len());
         // `<%# comment %>`, and a comment of the file around it.
-        let line = memchr::memrchr(b'\n', &text.as_bytes()[..start]).map_or(0, |at| at + 1);
-        let is_comment = text[start..].starts_with('#')
-            || language == Language::Ruby && text[line..start].trim_start().starts_with('#');
+        let is_comment =
+            text[start..].starts_with('#') || language == Language::Ruby && is_after_hash(text, at);
         if !is_comment {
             regions.push((start, end));
         }
@@ -241,6 +248,14 @@ pub(crate) fn code_regions(language: Language, text: &str) -> Vec<(usize, usize)
         }
     }
     regions
+}
+
+/// Whether the line begins with a `#`, not too far before `at`.
+fn is_after_hash(text: &str, at: usize) -> bool {
+    const FAR: usize = 500;
+    let before = &text.as_bytes()[at.saturating_sub(FAR)..at];
+    let line = memchr::memrchr(b'\n', before).map_or(before, |end| &before[end + 1..]);
+    line.trim_ascii_start().starts_with(b"#")
 }
 
 /// Finds `%env(int:NAME)%` in the configuration of Symfony.
