@@ -1,0 +1,78 @@
+---
+source: tests/cli/help.rs
+expression: "run.stdout.replace(\"envstray.exe\", \"envstray\")"
+---
+Report variables that are undefined, undocumented, unused or duplicate
+
+Usage: envstray check [OPTIONS] [PATH]
+
+Arguments:
+  [PATH]
+          Directory of the project
+          
+          [default: .]
+
+Options:
+      --exclude <NAME>
+          Leave out files and directories with this name. * and ? are wildcards
+
+  -q, --quiet
+          Write only errors to stderr
+
+  -v, --verbose
+          Also tell what was left out or could not be understood
+
+      --optional
+          Also report variables that the code has a fallback for
+
+      --ignore <NAME>
+          Leave out variables with this name. * and ? are wildcards
+
+      --color <WHEN>
+          When to use colour
+          
+          [default: auto]
+          [possible values: auto, always, never]
+
+      --only <PROBLEM>
+          Report only this problem. Can be given more than once
+
+          Possible values:
+          - undefined:    Used, and defined nowhere
+          - undocumented: Used and defined, but missing from the example file
+          - unused:       Defined and never used
+          - duplicate:    Defined twice in one file
+
+      --json
+          Write one JSON object per line
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+A variable is reported as:
+  undefined     code uses it without a fallback, and nothing defines it
+  undocumented  code uses it without a fallback, and the example file lacks it
+  unused        an env file, a Compose file or a workflow defines it, and
+                nothing uses it
+  duplicate     one file defines it twice
+
+With --json every line is one object:
+  problem      one of the four words above
+  name         the variable
+  optional     whether the code has a fallback, which only --optional reports
+  uses         path and line of every use that the problem is about
+  definitions  path and line of every definition
+  example      the example file that lacks it, or null
+  similar      a defined name that looks like it, or null
+
+No value of a variable is ever printed.
+
+Exit codes:
+  0  nothing wrong
+  1  something found
+  2  wrong usage
+  3  not everything could be read
+
+Examples:
+  envstray check
+  envstray check --only undefined --ignore 'LEGACY_*' apps/web

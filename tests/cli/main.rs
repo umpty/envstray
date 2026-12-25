@@ -1,9 +1,9 @@
-use std::process::Command;
-
-#[test]
-fn prints_greeting() {
-    let binary = env!("CARGO_BIN_EXE_envstray");
-    let output = Command::new(binary).output().unwrap();
-    assert!(output.status.success());
-    assert_eq!(String::from_utf8_lossy(&output.stdout), "hello, world\n");
-}
+mod check;
+mod common;
+mod example;
+mod files;
+mod forms;
+mod help;
+mod hostile;
+mod list;
+mod secrets;

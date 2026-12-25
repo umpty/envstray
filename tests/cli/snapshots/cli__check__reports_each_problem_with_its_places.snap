@@ -1,0 +1,16 @@
+---
+source: tests/cli/check.rs
+expression: run.stdout
+---
+Used, defined nowhere
+  DATABASE_URI  src/pay.ts:3 (similar: DATABASE_URL)
+  STRIPE_KEY    src/hook.ts:2, src/pay.ts:1
+
+Missing from .env.example
+  REDIS_URI     src/pay.ts:2
+
+Defined, never used
+  OLD_FLAG      .env.example:2
+
+Defined twice
+  PORT          .env.example:3, .env.example:5

@@ -1,0 +1,36 @@
+---
+source: tests/cli/help.rs
+expression: "run.stdout.replace(\"envstray.exe\", \"envstray\")"
+---
+List every variable with the places that use and define it
+
+Usage: envstray list [OPTIONS] [PATH]
+
+Arguments:
+  [PATH]  Directory of the project [default: .]
+
+Options:
+      --exclude <NAME>  Leave out files and directories with this name. * and ?
+                        are wildcards
+  -q, --quiet           Write only errors to stderr
+  -v, --verbose         Also tell what was left out or could not be understood
+      --name <NAME>     List only variables with this name. * and ? are
+                        wildcards
+      --json            Write one JSON object per line
+      --color <WHEN>    When to use colour [default: auto] [possible values:
+                        auto, always, never]
+  -h, --help            Print help
+
+With --json every line is one object:
+  name         the variable
+  optional     whether every use of it has a fallback
+  uses         path and line of every use
+  definitions  path and line of every definition
+
+Exit codes:
+  0  done
+  1  not everything could be read
+  2  wrong usage
+
+Example:
+  envstray list --name 'STRIPE_*'

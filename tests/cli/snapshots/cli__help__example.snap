@@ -1,0 +1,36 @@
+---
+source: tests/cli/help.rs
+expression: "run.stdout.replace(\"envstray.exe\", \"envstray\")"
+---
+Add the missing names to the example file, without values
+
+Usage: envstray example [OPTIONS] [PATH]
+
+Arguments:
+  [PATH]  Directory of the project [default: .]
+
+Options:
+      --exclude <NAME>  Leave out files and directories with this name. * and ?
+                        are wildcards
+  -q, --quiet           Write only errors to stderr
+  -v, --verbose         Also tell what was left out or could not be understood
+      --optional        Also add variables that the code has a fallback for,
+                        commented out
+      --ignore <NAME>   Leave out variables with this name. * and ? are
+                        wildcards
+      --color <WHEN>    When to use colour [default: auto] [possible values:
+                        auto, always, never]
+      --dry-run         Show what would be added and change nothing
+  -h, --help            Print help
+
+Every name is added without a value, below the path of a file that uses it. What
+is in the example file stays as it is. A project with several example files gets
+each name in the nearest one. Without any, .env.example is made.
+
+Exit codes:
+  0  done
+  1  something could not be read or written
+  2  wrong usage
+
+Example:
+  envstray example --dry-run

@@ -1,0 +1,34 @@
+---
+source: tests/cli/help.rs
+expression: "run.stdout.replace(\"envstray.exe\", \"envstray\")"
+---
+Finds environment variables that code uses and nothing defines, that are defined
+and never used, or that the example file leaves out
+
+Usage: envstray [OPTIONS] <COMMAND>
+
+Commands:
+  check        Report variables that are undefined, undocumented, unused or
+               duplicate
+  list         List every variable with the places that use and define it
+  example      Add the missing names to the example file, without values
+  completions  Print the completion script for a shell
+  man          Print the manual page of the program or of one command
+  help         Print this message or the help of the given subcommand(s)
+
+Options:
+      --color <WHEN>  When to use colour [default: auto] [possible values: auto,
+                      always, never]
+  -h, --help          Print help
+  -V, --version       Print version
+
+Examples:
+  envstray check
+  envstray example --dry-run
+  envstray list --name 'STRIPE_*'
+
+Exit codes:
+  0  nothing wrong, or done
+  1  check found something, or another command failed
+  2  wrong usage
+  3  check could not read everything
