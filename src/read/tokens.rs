@@ -1,6 +1,8 @@
 //! What the languages have in common: brackets, functions, constants, and what
 //! happens to a value that was read.
 
+use std::collections::HashSet;
+
 use super::{Call, Facts, Helper, Need, Read, Set, is_loud_name, is_name};
 use crate::lexer::{Kind, Language, Token, is_word};
 use crate::source::Source;
@@ -16,6 +18,8 @@ pub(super) struct Tokens<'a> {
     /// The lines of a language in which the indentation has a meaning.
     lines: Vec<Line>,
     functions: Vec<Function<'a>>,
+    /// The names of functions that never return, in JavaScript.
+    stopping: HashSet<&'a str>,
 }
 
 /// A line that begins a statement.
@@ -76,12 +80,16 @@ impl<'a> Tokens<'a> {
             around: Vec::new(),
             lines: Vec::new(),
             functions: Vec::new(),
+            stopping: HashSet::new(),
         };
         tokens.around = tokens.find_brackets_around();
         if tokens.has_word_operators() {
             tokens.lines = tokens.find_lines();
         }
         tokens.functions = tokens.find_functions();
+        if language == Language::JavaScript {
+            tokens.stopping = tokens.find_stopping();
+        }
         tokens
     }
 
@@ -949,34 +957,38 @@ impl<'a> Tokens<'a> {
                 // `(() => { throw error })()`
                 is_member(&["process", "Deno"], "exit")
                     || self.are(at, &[")", "=", ">", "{", "throw"])
-                    || is_call && self.never_returns(word)
+                    || is_call && self.stopping.contains(word)
             }
             Language::Go | Language::Rust => false,
         };
         (is_operator && is_stop).then(|| self.need_of_error(at))
     }
 
-    /// Whether a function of this file surely stops the program: its type is
-    /// `never`, or nothing decides about its `throw` and nothing returns.
-    fn never_returns(&self, name: &str) -> bool {
-        let mut functions = self.functions.iter();
-        let Some(function) = functions.find(|function| function.name == name) else {
-            return false;
-        };
-        let open = (function.body..function.end).find(|at| self.text(*at) == "{");
-        let Some(open) = open else {
-            return false;
-        };
-        let is_never = (function.body..open).any(|at| self.text(at) == "never");
-        let mut body = open + 1..function.end;
-        let has_return = body.clone().any(|at| self.text(at) == "return");
-        is_never
-            || !has_return
-                && body.any(|at| {
-                    let is_stop =
-                        self.text(at) == "throw" || self.are(at, &["process", ".", "exit"]);
-                    is_stop && self.bracket_around(at) == Some(open) && !self.is_in_branch(at)
-                })
+    /// The functions of this file that surely stop the program: their type is
+    /// `never`, or nothing decides about their `throw` and nothing returns.
+    fn find_stopping(&self) -> HashSet<&'a str> {
+        let mut returns = Vec::new();
+        let mut stopped = HashSet::new();
+        for at in 0..self.len() {
+            if self.text(at) == "return" {
+                returns.push(at);
+            } else if (self.text(at) == "throw" || self.are(at, &["process", ".", "exit"]))
+                && !self.is_in_branch(at)
+            {
+                stopped.extend(self.bracket_around(at));
+            }
+        }
+        let functions = self.functions.iter().filter(|function| {
+            let mut head = function.body..function.end.min(function.body + NEAR);
+            let Some(open) = head.find(|at| self.text(*at) == "{") else {
+                return false;
+            };
+            let first = returns.partition_point(|at| *at < open);
+            let has_return = returns.get(first).is_some_and(|at| *at < function.end);
+            (function.body..open).any(|at| self.text(at) == "never")
+                || !has_return && stopped.contains(&open)
+        });
+        functions.map(|function| function.name).collect()
     }
 
     /// Required when the value is in a condition that stops the program without

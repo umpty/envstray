@@ -142,6 +142,8 @@ fn need(tokens: &Tokens<'_>, start: usize, end: usize) -> Need {
 
 /// Whether the code between two places stops the program, whatever happens.
 fn stops(tokens: &Tokens<'_>, from: usize, to: usize) -> bool {
+    /// More than an error message needs.
+    const FAR: usize = 80;
     let mut decides = (from..to).filter(|at| matches!(tokens.text(*at), "if" | "match" | "return"));
     let is_stop = |at: usize| {
         matches!(tokens.text(at), "panic" | "unreachable") && tokens.text(at + 1) == "!"
@@ -150,7 +152,7 @@ fn stops(tokens: &Tokens<'_>, from: usize, to: usize) -> bool {
                 && at > 2
                 && tokens.text(at - 3) == "process"
     };
-    decides.next().is_none() && (from..to).any(is_stop)
+    to - from < FAR && decides.next().is_none() && (from..to).any(is_stop)
 }
 
 /// What the caller of a function that reads a variable does with the result. The
