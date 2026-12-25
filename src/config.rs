@@ -1,6 +1,8 @@
 //! Docker Compose files and CI workflows: where they define variables and
 //! where they use them.
 
+use std::collections::HashSet;
+
 use crate::read::{Facts, Need, Read, Set, is_loud_name, is_name};
 use crate::shell;
 use crate::yaml::{Invalid, Scalar, Yaml};
@@ -16,6 +18,8 @@ pub(crate) struct Definition {
     /// Whether it is meant for the code of this project, and not for a program
     /// that nobody here can look into.
     pub(crate) is_own: bool,
+    /// Whether it may be a part of a value instead of a name.
+    pub(crate) is_doubtful: bool,
 }
 
 #[derive(Debug, Default)]
@@ -29,9 +33,7 @@ pub(crate) struct Config {
 pub(crate) fn compose(text: &str) -> Result<Config, Invalid> {
     let yaml = Yaml::parse(text)?;
     let mut config = Config::default();
-    for scalar in yaml.scalars() {
-        interpolated(scalar, &mut config.facts);
-    }
+    let mut values = HashSet::new();
     for root in &yaml.roots {
         let Some(services) = yaml.get(*root, "services") else {
             continue;
@@ -40,6 +42,11 @@ pub(crate) fn compose(text: &str) -> Result<Config, Invalid> {
             let is_own = yaml.get(service.value, "build").is_some();
             if let Some(environment) = yaml.get(service.value, "environment") {
                 config.environment(&yaml, environment, is_own);
+                let entries = yaml.entries(environment).into_iter();
+                let entries = entries.map(|entry| entry.value);
+                let items = yaml.items(environment).iter().copied();
+                let scalars = entries.chain(items).filter_map(|node| yaml.scalar(node));
+                values.extend(scalars.map(|scalar| scalar.text.as_ptr()));
             }
             if let Some(files) = yaml.get(service.value, "env_file").filter(|_| !is_own) {
                 let paths = yaml.items(files).iter().copied().chain([files]);
@@ -51,6 +58,10 @@ pub(crate) fn compose(text: &str) -> Result<Config, Invalid> {
                 config.foreign_env_files.extend(paths);
             }
         }
+    }
+    for scalar in yaml.scalars() {
+        let is_value = values.contains(&scalar.text.as_ptr());
+        interpolated(scalar, is_value, &mut config.facts);
     }
     Ok(config)
 }
@@ -166,6 +177,7 @@ impl Config {
                 line,
                 block,
                 is_own,
+                is_doubtful: false,
             });
         }
     }
@@ -194,8 +206,10 @@ fn is_itself(name: &str, value: &str) -> bool {
     end.is_some_and(|end| matches!(end, "" | "}") || end.starts_with('?'))
 }
 
-/// Finds `${NAME}`, `${NAME:-default}` and `$NAME`. `$$` is a dollar sign.
-fn interpolated(scalar: Scalar<'_>, facts: &mut Facts) {
+/// Finds `${NAME}`, `${NAME:-default}` and `$NAME`. `$$` is a dollar sign. In
+/// the value of a variable, `$NAME` can also be a part of a password in which the
+/// dollar sign should have been doubled.
+fn interpolated(scalar: Scalar<'_>, is_value: bool, facts: &mut Facts) {
     let text = scalar.text;
     let lines = Lines::new(scalar);
     let bytes = text.as_bytes();
@@ -225,7 +239,13 @@ fn interpolated(scalar: Scalar<'_>, facts: &mut Facts) {
             Some(b'?') if has_brace => Need::Required,
             _ => Need::Plain,
         };
-        facts.reads.push(Read {
+        let is_whole = end - start + 1 == text.trim().len();
+        let reads = if is_value && !has_brace && !is_whole {
+            &mut facts.in_values
+        } else {
+            &mut facts.reads
+        };
+        reads.push(Read {
             name: name.to_owned(),
             need,
             line: lines.of(start),
@@ -234,10 +254,19 @@ fn interpolated(scalar: Scalar<'_>, facts: &mut Facts) {
     }
 }
 
-/// Finds `env.NAME` inside `${{ }}` and in conditions.
+/// Finds `env.NAME` inside `${{ }}`, and in a condition, which needs none.
 fn expressions(scalar: Scalar<'_>, facts: &mut Facts) {
     let lines = Lines::new(scalar);
+    let is_condition = !scalar.text.contains("${{")
+        && ["==", "!=", "&&", "||", "!env."]
+            .iter()
+            .any(|sign| scalar.text.contains(sign));
     for (at, _) in scalar.text.match_indices("env.") {
+        let before = &scalar.text[..at];
+        let is_inside = before.rfind("${{") > before.rfind("}}");
+        if !is_inside && !is_condition {
+            continue;
+        }
         let rest = &scalar.text[at + 4..];
         let length = rest
             .bytes()
@@ -286,7 +315,9 @@ fn script(scalar: Scalar<'_>, facts: &mut Facts) {
                 .take_while(|byte| byte.is_ascii_alphanumeric() || *byte == b'_')
                 .count();
             let name = &before[at - length..];
-            if is_loud_name(name) {
+            // `NAME=JBSWY=` is one assignment.
+            let is_first = !before[..at - length].ends_with(['=', '+', '/']);
+            if is_loud_name(name) && is_first {
                 facts.sets.push(Set {
                     name: name.to_owned(),
                     line: lines.of(at),

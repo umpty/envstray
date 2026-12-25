@@ -139,6 +139,10 @@ impl FileFacts {
             }
             Kind::Shell => {
                 shell::read(text, |offset| source.line(offset), &mut self.facts);
+                if kind::extension(&self.path) == "envrc" {
+                    // It holds secrets as an env file does.
+                    self.facts.in_values = std::mem::take(&mut self.facts.reads);
+                }
             }
             Kind::Compose => self.take(config::compose(text), path),
             Kind::Workflow => self.take(config::workflow(text), path),
@@ -165,10 +169,11 @@ impl FileFacts {
                 line: entry.line,
                 block: 0,
                 is_own: true,
+                is_doubtful: entry.is_doubtful,
             })
             .collect();
         self.commented = file.commented;
-        self.facts.reads = file
+        self.facts.in_values = file
             .used
             .into_iter()
             .map(|entry| Read {

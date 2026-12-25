@@ -31,7 +31,7 @@ Each tool that was used ran in a container on the 16 repositories of the last ro
 
 1. **Its findings are mostly right.** It understands whether the code needs a variable or has a fallback for it, follows helper functions, constants, schemas and settings classes through the project, and says nothing about a variable that the platform provides or that a library reads by itself. How often it is wrong is counted in [accuracy.md](accuracy.md), on repositories it had not seen.
 2. **It sees the whole project.** Code in eight languages, every env file, Compose and CI workflows, and each part of a monorepo held against its own example file. One command, no configuration.
-3. **It cannot show a secret.** The parser hands on names and lines, and no type in the program holds a value.
+3. **It does not show a secret.** The parser of env files hands on names and lines, and never a value. What could be a part of a value, such as the end of a password with a `$` in it, is not shown unless another file has that name. A random test puts a marker into values in every such form and looks for it in all output.
 
 ## Stack
 
@@ -78,7 +78,7 @@ Measured so far: in a Linux container with 4 cores the `check` takes 0.53 s (0.5
 | Directory entries | Links to a directory are not followed, and a link to a file only when it is an env file. Devices, pipes and sockets are never opened. What git ignores is left out, except for env files |
 | File names | Any bytes. Control characters are escaped in text for people and in the comments of the example file, so a name cannot add a line to it |
 | Code, workflows and Compose files | Read as data, never run. Files over 4 MiB and files that are not text are left out, and `--verbose` or a message says so. Every scan takes time in proportion to the size, also for a million open brackets or quotes. YAML is read as events without building a tree, so aliases cannot grow |
-| Env files | Only names and lines leave the parser. A line that is not understood is reported by its number. Lines of a key without quotes are not taken for names |
+| Env files | Only names and lines leave the parser. A line that is not understood is reported by its number. Lines that may be a part of a value are shown only when another file has the name |
 | The example file that `example` adds to | Not written through a link, not into an open quote. It is locked, read again and written once at its end, so that a run that is stopped leaves all of the lines or none, two runs at once add each name once, and what another program added meanwhile stays |
 
 Out of scope: a project that somebody made to hide a use from the tool. It is a help for the people who write the code, not a guard against them.

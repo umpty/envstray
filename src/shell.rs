@@ -248,7 +248,7 @@ impl<'a, L: Fn(usize) -> u32> Scanner<'a, L> {
             || next.starts_with(b"[")
                 && memchr::memmem::find(&next[..next.len().min(80)], b"]=").is_some();
         let name = self.name_at(start);
-        if is_assigned && name == word && self.next != Next::Argument {
+        if is_assigned && name == word && !is_part && self.next != Next::Argument {
             self.set(name, start);
             self.at += 1;
             return;
