@@ -29,7 +29,7 @@ Each tool that was used ran in a container on the 16 repositories of the last ro
 
 ## What makes this one worth using
 
-1. **Its findings are mostly right.** It understands whether the code needs a variable or has a fallback for it, follows helper functions, constants, schemas and settings classes through the project, and says nothing about a variable that the platform provides or that a library reads by itself. How often it is wrong is counted in [accuracy.md](accuracy.md), on repositories it had not seen.
+1. **It fails a build only for what is certain.** It understands whether the code needs a variable or has a fallback for it, follows helper functions, constants, schemas and settings classes through the project, and says nothing about a variable that the platform provides or that a library reads by itself. How often it is wrong is counted in [accuracy.md](accuracy.md), on repositories it had not seen.
 2. **It sees the whole project.** Code in eight languages, every env file, Compose and CI workflows, and each part of a monorepo held against its own example file. One command, no configuration.
 3. **It does not show a secret.** The parser of env files hands on names and lines, and never a value. What could be a part of a value, such as the end of a password with a `$` in it, is not shown unless another file has that name. A random test puts a marker into values in every such form and looks for it in all output.
 
@@ -68,7 +68,7 @@ On the reference machine, an Apple M4 Max with an internal disk. `cargo bench` r
 | `check` of 20,000 files of 1 to 16 KiB in six languages, warm cache, median of 5 | under 2 s | `benches/budgets.rs` |
 | Resident memory of that `check` | under 200 MiB | `benches/budgets.rs` |
 
-Measured so far: in a Linux container with 4 cores the `check` takes 0.53 s (0.526 to 0.537 in 5 runs) and a start less than 1 ms. On macOS itself it was only measured while other programs kept all cores busy: 1.8 s and a start of 30 ms in one session, 3.6 s and 66 ms in another. Memory was 47 MiB each time. A measurement on a quiet Mac is still to be made.
+Measured: on macOS with nothing else running a start takes 3 ms, the `check` 1.82 s (median of 5) and 61 MiB. In a Linux container with 4 cores the `check` takes 0.65 to 0.68 s and a start less than 1 ms. While other programs kept all cores of the Mac busy, the `check` took up to 4.0 s.
 
 ## Entry points
 
@@ -101,7 +101,7 @@ Out of scope: a project that somebody made to hide a use from the tool. It is a 
 
 - `check` finds what is planted in a project of every language and says nothing about the same project when it is clean.
 - Every example in [forms.md](forms.md) is run as a test.
-- On ten repositories that it has not seen, fewer than one in ten certain findings of the first run is wrong, counted by hand and published.
+- On repositories that it has not seen, fewer than one in ten certain findings of the first run is wrong, counted by hand and published. Not shown yet: in the last round both of 2 were right, and that is too few.
 - No output of any command contains a value of the test projects, shown by tests with secrets in every kind of file.
 - `example` followed by `check` leaves nothing undefined or undocumented except what only scripts use.
 - The budgets are met.

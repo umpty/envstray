@@ -766,7 +766,7 @@ An entry in an env file, in an example file, in a Compose file or in a workflow 
 
 Two kinds of definitions do not count, and are shown behind the finding:
 
-- An env file that git ignores, such as `.env`. Nobody else has it, so the result is the same on every machine. Without git, `.env` and the files with `local`, `test` or `ci` in their name are taken for private.
+- An env file that git ignores, such as `.env`. Nobody else has it, so the result is the same on every machine. An example file such as `.env.example` counts also when a rule such as `.env*` covers it. Without git, `.env` and the files with `local`, `test` or `ci` in their name are taken for private.
 - In a monorepo, an env file of another program. A directory with a manifest such as `package.json` is a program when it has an env file or a Dockerfile, or is in `apps`, `services` or `servers`.
 
 Variables that the system, the shell, git, a runner or a hosting platform sets, such as `HOME`, `CI`, `GITHUB_SHA` and `RENDER_GIT_COMMIT`, need no definition. The name of the platform alone is not enough: `RENDER_TOKEN` is one of yours. With `--verbose`, `check` tells which variables it left out for such a reason.

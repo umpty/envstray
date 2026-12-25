@@ -753,3 +753,21 @@ fn nothing_is_certainly_missing_without_a_list() {
     tree.write("b.py", b"import os\nos.environ['NEW_KEY']\n");
     assert_eq!(tree.run(&["check"]).code, Some(1));
 }
+
+#[test]
+fn an_example_counts_although_a_rule_of_git_covers_it() {
+    let code = "import os\nos.environ['API_KEY']\n";
+    for (list, expected) in [
+        (".env.example", None),
+        (".env", Some("undefined API_KEY")),
+        (".env.production", Some("undefined API_KEY")),
+    ] {
+        let tree = Tree::new(&[
+            (".gitignore", ".env*\n"),
+            ("a.py", code),
+            (list, "API_KEY=1\n"),
+        ]);
+        let found = tree.findings(&["--only", "undefined"]);
+        assert_eq!(found, Vec::from_iter(expected), "{list}");
+    }
+}

@@ -42,7 +42,9 @@ Defined, no use found
   OLD_FLAG      .env.example:2
 ```
 
-It exits with 1 when something is certain: the program stops without the variable, or a file gives it two different values. The rest is shown and does not fail, because the code may be able to do without. `--strict` makes what is possibly missing fail too. That nothing uses a variable never fails.
+It exits with 1 when something is certain: the program stops without a variable that your `.env.example` does not have, or a file gives one two different values. The rest is shown and does not fail, because the code may be able to do without. `--strict` makes what is possibly missing fail too. That nothing uses a variable never fails.
+
+A project without an example file never said what it needs, so there nothing is certainly missing. `envstray example` makes the file.
 
 What only a private file such as `.env` defines counts as missing, so the result is the same on your machine and in a pipeline. No value of a variable is ever printed, and no file leaves your machine.
 
@@ -73,9 +75,11 @@ A variable with a fallback in the code is not reported, unless you ask for it wi
 
 ### How well it works
 
-It ran on 125 public repositories. In the last round, on 16 that it had never seen, 146 of its 197 findings were right when each was looked up by hand. The wrong ones are mostly variables that a function further on can do without. [docs/accuracy.md](docs/accuracy.md) has every round, the repositories, and what is wrong most often.
+Each version was run on public repositories that it had never seen, and its findings were looked up by hand. In the last round, on 48 repositories, 2 findings were certain and both were right. 350 were possible, and of 55 of those, taken at random, 33 were wrong: mostly the program can do without the variable, or a library reads it by itself.
 
-A repository of 12,000 files takes about 0.4 seconds on 4 cores.
+Two certain findings are too few to promise anything. In the rounds before, with looser rules, between 18% and 95% of the certain ones were wrong. [docs/accuracy.md](docs/accuracy.md) has every round, the repositories, and what is wrong most often.
+
+A repository of 12,000 files takes about 0.5 seconds on 4 cores.
 
 It does not look at values or at the style of env files. [dotenv-linter](https://github.com/dotenv-linter/dotenv-linter) does that well.
 
