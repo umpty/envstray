@@ -119,6 +119,8 @@ const env = z.object({ KEY: flag(true).describe("a flag") }).parse(process.env);
 
 const { KEY = "none" } = process.env;
 
+const { KEY: _, ...rest } = process.env;
+
 const { KEY } = process.env;
 if (KEY) connect(KEY);
 
@@ -467,6 +469,8 @@ connect(setting('KEY'));
 With a fallback:
 
 ```php
+<?php connect(default_when_empty(getenv('KEY'), true));
+
 <?php return ['key' => env('KEY', 'none')];
 
 <?php connect(getenv('KEY') ?: 'none');
@@ -713,6 +717,7 @@ jobs:
 
 - A name that is put together when the code runs, as in `process.env["APP_" + name]`. The place is listed with `--verbose`, and every variable that begins with `APP_` counts as used. So does `SHOP_KEY` when the code has `prefix + "_KEY"` and, anywhere, `"SHOP"`.
 - What another function does with an empty value, as in `connect(os.Getenv("KEY"))`. The use counts as needed, unless the name of the function or its other arguments show a default, as in `parsePort(value, 80)` and `limit(value, DEFAULT_LIMIT)`.
+- A name that ends in `_FILE` never counts as needed when the code also uses the name without it: `KEY_FILE` is the other way to give `KEY`.
 - Names in small letters are listed but never reported as undefined: bundlers put their own into `process.env`.
 - Other languages, such as Java, C# and Elixir. Their files are searched for the names of defined variables, so nothing that they use is reported as unused.
 

@@ -408,9 +408,13 @@ impl<'a> Tokens<'a> {
             return false;
         }
         let close = self.partner(open).unwrap_or(end);
+        let name = self.text(function).to_ascii_lowercase();
+        // `default_when_empty(value, true)`
+        if name.contains("default") || name.contains("fallback") {
+            return true;
+        }
         // `parsePort(value, 3000)`
         let converts = {
-            let name = self.text(function).to_ascii_lowercase();
             let is_known = matches!(name.as_str(), "parseint" | "parsefloat" | "strconv");
             !is_known
                 && [

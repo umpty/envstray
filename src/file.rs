@@ -63,8 +63,10 @@ pub(crate) fn kind_of(path: &str, source: &Source) -> Kind {
     let is_yaml = matches!(kind::extension(path), "yml" | "yaml");
     let has_services = || text.starts_with("services:") || text.contains("\nservices:\n");
     let has_programs = || text.contains("    image:") || text.contains("    build:");
+    // A pipeline of Woodpecker has services next to its steps.
+    let has_steps = || text.starts_with("steps:") || text.contains("\nsteps:\n");
     // Compose takes a file of any name with `--file`.
-    if kind == Kind::Other && is_yaml && has_services() && has_programs() {
+    if kind == Kind::Other && is_yaml && has_services() && has_programs() && !has_steps() {
         return Kind::Compose;
     }
     kind

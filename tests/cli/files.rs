@@ -305,6 +305,22 @@ fn compose_files_can_have_any_name() {
 }
 
 #[test]
+fn a_file_with_the_value_is_an_alternative() {
+    let code = "package a\nvar a = os.Getenv(\"A_KEY_FILE\")\n";
+    let tree = Tree::new(&[("a.go", code)]);
+    assert_eq!(tree.findings(&[]), ["undefined A_KEY_FILE"]);
+    tree.write("b.go", b"package a\nvar b = os.Getenv(\"A_KEY\")\n");
+    assert_eq!(tree.findings(&[]), ["undefined A_KEY"]);
+}
+
+#[test]
+fn a_pipeline_with_services_is_not_for_compose() {
+    let pipeline = "steps:\n  a:\n    image: a\n    commands:\n      - 'A_KEY=1'\n      - 'b $A_KEY'\nservices:\n  b:\n    image: b\n    environment:\n      B_KEY: 1\n";
+    let tree = Tree::new(&[("ci/test.yaml", pipeline), (".env.example", "")]);
+    assert_eq!(tree.findings(&[]), [""; 0]);
+}
+
+#[test]
 fn a_collection_of_compose_files_needs_nothing() {
     let compose = "services:\n  a:\n    image: a:${A_KEY}\n";
     let tree = Tree::new(&[("templates/shop.yaml", compose)]);

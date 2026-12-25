@@ -243,7 +243,8 @@ impl<'a> Reader<'a> {
             let has_default = (from..to).any(|at| tokens.text(at) == "=");
             // `{ A: b }` calls it `b`.
             let given = tokens.word(to - 1).unwrap_or(name);
-            let need = if has_default {
+            // `{ A: _, ...rest }` is there to leave it out.
+            let need = if has_default || given == "_" {
                 Need::Optional
             } else {
                 let end = tokens.partner(open).unwrap_or(to);
