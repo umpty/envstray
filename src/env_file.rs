@@ -314,10 +314,12 @@ fn closing(content: &str, quote: &str) -> Option<usize> {
 fn looks_encoded(name: &str, value: &str) -> bool {
     /// Encoded data comes in blocks of at least so many letters.
     const BLOCK: usize = 8;
-    match value.trim() {
-        "" => {}
-        "=" => return true,
-        _ => return false,
+    let padding = value.trim().trim_end_matches(',');
+    if !padding.bytes().all(|byte| byte == b'=') {
+        return false;
+    }
+    if !padding.is_empty() {
+        return true;
     }
     let has = |test: fn(&u8) -> bool| name.as_bytes().iter().any(test);
     let is_mixed = has(u8::is_ascii_lowercase) && has(u8::is_ascii_uppercase);
@@ -428,6 +430,9 @@ mod tests {
     fn encoded_lines_may_be_no_names() {
         for (name, value, expected) in [
             ("ijkl", "=", true),
+            ("JBSWY3DPEHPK3PXP", "=====", true),
+            ("ijkl", "==,", true),
+            ("ijkl", "==x", false),
             ("QmFzZTY0IGRhdGE", "", true),
             ("JBSWY3DPEHPK3PXP", "", true),
             ("ORSXGZDFMZTWQ", "", true),

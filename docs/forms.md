@@ -640,6 +640,8 @@ for KEY in a b; do echo; done
 
 Files called `compose*.yml`, `docker-compose*.yml` and the same with `.yaml`, and any other YAML file with `services` that have an `image` or a `build`. The keys below `environment` of a service are definitions, also those merged in with `<<`. `KEY: ${KEY}`, `KEY:` and `- KEY` only hand a variable on. Files below a directory called `templates`, `template` or `blueprints` are a collection for others, so nothing they use is reported.
 
+`$KEY` with other text around it, as in `run --key a$KEY`, may be a part of a password in which the dollar sign should have been doubled. It counts when an env file, a definition or code has that name. Otherwise only its line is told.
+
 Needed:
 
 ```yaml
@@ -649,7 +651,11 @@ services:
 
 services:
   app:
-    command: run --key $KEY
+    command: run --key ${KEY}
+
+services:
+  app:
+    command: $KEY
 
 services:
   app:
@@ -693,7 +699,7 @@ services:
 
 ## CI workflows
 
-Files in `.github/workflows`, `.gitea/workflows` and `.forgejo/workflows`, `action.yml`, `.gitlab-ci.yml` and the files in `.gitlab/ci`. The keys of every `env`, and of `variables` in GitLab, are definitions. What one step has in its `env` is not there for the other steps. Every `run` is read as a shell script. What a step writes to `$GITHUB_ENV` is set. In GitLab a variable can also be set on the server, so every use has a fallback there.
+Files in `.github/workflows`, `.gitea/workflows` and `.forgejo/workflows`, `action.yml`, `.gitlab-ci.yml` and the files in `.gitlab/ci`. The keys of every `env`, and of `variables` in GitLab, are definitions. What one step has in its `env` is not there for the other steps. Every `run` is read as a shell script. What a step writes to `$GITHUB_ENV` is set. In the `variables` of GitLab, what follows a `$` is only shown when another place has the name. In GitLab a variable can also be set on the server, so every use has a fallback there.
 
 Needed:
 

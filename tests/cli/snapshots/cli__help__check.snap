@@ -79,7 +79,8 @@ With --json every line is one object:
   example      the example file that lacks it, or null
   similar      a defined name that looks like it, or null
 
-No value of a variable is ever printed.
+No value in an env file or a Compose file is printed. In a shell script every
+$NAME is taken for a variable, also inside a password.
 
 Exit codes:
   0  nothing certain found
