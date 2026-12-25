@@ -4,7 +4,7 @@ use std::io::{self, Write};
 
 use serde::Serialize;
 
-use crate::check::{Finding, Problem};
+use crate::check::{Finding, Problem, Reader};
 use crate::problem::escape;
 use crate::project::{Place, Variable};
 use crate::read::Need;
@@ -85,9 +85,11 @@ pub(crate) fn findings(
     let width = findings.iter().map(|finding| finding.name.len()).max();
     let width = width.unwrap_or_default().min(40);
     let mut findings: Vec<&Finding> = findings.iter().collect();
-    findings.sort_by(|one, other| {
-        let order = |finding: &Finding| (!finding.is_certain, finding.problem);
-        (order(one), &one.example, &one.name).cmp(&(order(other), &other.example, &other.name))
+    findings.sort_by_cached_key(|finding| {
+        let is_missing = matches!(finding.problem, Problem::Undefined | Problem::Undocumented);
+        let problem = (!is_missing).then_some(finding.problem);
+        let title = title(finding);
+        (!finding.is_certain, problem, title, &finding.name)
     });
     for finding in findings {
         let title = title(finding);
@@ -125,22 +127,29 @@ pub(crate) fn findings(
 }
 
 fn title(finding: &Finding) -> String {
-    let what = match (finding.problem, &finding.example) {
-        (Problem::Undefined, _) => "missing".to_owned(),
-        (Problem::Undocumented, Some(example)) => format!("missing from {}", escape(example)),
-        (Problem::Undocumented, None) => "missing from the example file".to_owned(),
-        (Problem::Unused, _) => return "Defined, no use found".to_owned(),
-        (Problem::Duplicate, _) if finding.is_certain => {
+    match finding.problem {
+        Problem::Unused => return "Defined, no use found".to_owned(),
+        Problem::Duplicate if finding.is_certain => {
             return "Defined twice with different values".to_owned();
         }
-        (Problem::Duplicate, _) => return "Defined twice".to_owned(),
+        Problem::Duplicate => return "Defined twice".to_owned(),
+        Problem::Undefined | Problem::Undocumented => {}
+    }
+    let example = finding.example.as_deref().map(escape);
+    if finding.is_certain {
+        return example.map_or("Required and missing".to_owned(), |example| {
+            format!("Required and missing from {example}")
+        });
+    }
+    let by = match finding.reader {
+        Reader::Code => "the code",
+        Reader::Compose => "Compose",
+        Reader::Scripts => "scripts only",
     };
-    let how = if finding.is_certain {
-        "Required and"
-    } else {
-        "Possibly"
-    };
-    format!("{how} {what}")
+    example.map_or(
+        format!("Read by {by}, not defined in the project"),
+        |example| format!("Read by {by}, not in {example}"),
+    )
 }
 
 fn shown(places: &[Place]) -> String {
@@ -173,7 +182,7 @@ pub(crate) fn variable(
         .definitions
         .iter()
         .map(|defined| defined.place.clone())
-        .chain(variable.sets.iter().cloned())
+        .chain(variable.sets.iter().map(|set| set.place.clone()))
         .collect();
     definitions.sort();
     let is_optional = variable.uses.iter().all(|used| used.need == Need::Optional);

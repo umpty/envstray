@@ -226,6 +226,7 @@ impl<'a> Tokens<'a> {
             facts.sets.push(Set {
                 name: name.to_owned(),
                 line: self.line(at),
+                is_exported: false,
             });
         }
     }
@@ -246,6 +247,7 @@ impl<'a> Tokens<'a> {
             facts.sets_by_constant.push(Set {
                 name: name.to_owned(),
                 line: self.line(at),
+                is_exported: false,
             });
         }
     }
@@ -415,7 +417,7 @@ impl<'a> Tokens<'a> {
                 .iter()
                 .any(|sign| self.is_operator(after, sign));
             if is_operator || self.has_word_operators() && self.text(after) == "or" {
-                return true;
+                return self.stop_instead(after).is_none();
             }
             at = open;
         }
@@ -800,7 +802,14 @@ impl<'a> Tokens<'a> {
                 _ => self.is_tested(start, end),
             };
         }
-        let need = is_tested.then(|| self.guard(start, end).unwrap_or(Need::Optional));
+        let need = is_tested.then(|| {
+            self.guard(start, end)
+                .or_else(|| {
+                    self.stop_instead(end)
+                        .filter(|_| !self.is_alternative(start))
+                })
+                .unwrap_or(Need::Optional)
+        });
         (need, start, end)
     }
 
@@ -909,7 +918,65 @@ impl<'a> Tokens<'a> {
     /// The need for a value that is asked whether it is there, as in
     /// `value.blank?`.
     pub(super) fn need_of_asked(&self, start: usize, end: usize) -> Need {
-        self.guard(start, end).unwrap_or(Need::Optional)
+        let is_presence = self.are(end, &[".", "presence"]);
+        self.guard(start, end)
+            .or_else(|| is_presence.then(|| self.stop_instead(end + 2)).flatten())
+            .unwrap_or(Need::Optional)
+    }
+
+    /// Required when the program stops where a fallback would be, as in
+    /// `ENV["KEY"] || raise("no key")`. `end` is where the operator begins.
+    fn stop_instead(&self, end: usize) -> Option<Need> {
+        let is_word = self.text(end) == "or";
+        let signs = ["??", "||", "?:"];
+        let is_operator = is_word || signs.iter().any(|sign| self.is_operator(end, sign));
+        let mut at = end + if is_word { 1 } else { 2 };
+        while is_operator && self.text(at) == "(" {
+            at += 1;
+        }
+        let is_member = |object: &[&str], method: &str| {
+            object.contains(&self.text(at)) && self.are(at + 1, &[".", method, "("])
+        };
+        let word = self.text(at);
+        let is_call = self.text(at + 1) == "(";
+        let is_stop = match self.language {
+            Language::Ruby => matches!(word, "raise" | "abort" | "fail" | "exit"),
+            Language::Php => matches!(word, "throw" | "die" | "exit"),
+            Language::Python => {
+                is_member(&["sys"], "exit") || is_call && matches!(word, "exit" | "quit")
+            }
+            Language::JavaScript => {
+                // `(() => { throw error })()`
+                is_member(&["process", "Deno"], "exit")
+                    || self.are(at, &[")", "=", ">", "{", "throw"])
+                    || is_call && self.never_returns(word)
+            }
+            Language::Go | Language::Rust => false,
+        };
+        (is_operator && is_stop).then(|| self.need_of_error(at))
+    }
+
+    /// Whether a function of this file surely stops the program: its type is
+    /// `never`, or nothing decides about its `throw` and nothing returns.
+    fn never_returns(&self, name: &str) -> bool {
+        let mut functions = self.functions.iter();
+        let Some(function) = functions.find(|function| function.name == name) else {
+            return false;
+        };
+        let open = (function.body..function.end).find(|at| self.text(*at) == "{");
+        let Some(open) = open else {
+            return false;
+        };
+        let is_never = (function.body..open).any(|at| self.text(at) == "never");
+        let mut body = open + 1..function.end;
+        let has_return = body.clone().any(|at| self.text(at) == "return");
+        is_never
+            || !has_return
+                && body.any(|at| {
+                    let is_stop =
+                        self.text(at) == "throw" || self.are(at, &["process", ".", "exit"]);
+                    is_stop && self.bracket_around(at) == Some(open) && !self.is_in_branch(at)
+                })
     }
 
     /// Required when the value is in a condition that stops the program without

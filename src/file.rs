@@ -4,7 +4,7 @@ use std::fs::File;
 use std::io::{self, Read as _, Seek as _};
 use std::path::{Path, PathBuf};
 
-use crate::config::{self, Config, Definition};
+use crate::config::{self, Config, Definition, Scope};
 use crate::env_file;
 use crate::kind::{self, Kind};
 use crate::lexer::Language;
@@ -215,6 +215,7 @@ impl FileFacts {
                 is_own: true,
                 is_doubtful: entry.is_doubtful,
                 is_changed: entry.is_changed,
+                scope: Scope::Program,
             })
             .collect();
         self.commented = file.commented;

@@ -13,12 +13,15 @@ Only what is certain makes `check` exit with 1. A missing variable is certain wh
 
 - Reading it fails: `os.environ["KEY"]`, `ENV.fetch("KEY")`, `env::var("KEY").unwrap()`, `env("KEY")` of django-environ, `config("KEY")` of decouple, `getOrThrow("KEY")`, a field without a default in a class of pydantic or in a schema that the environment is checked against.
 - The code stops: `if (!process.env.KEY) throw ...`, `raise "no key" unless ENV["KEY"]`, also inside a function of the project that is called with the name.
-- A Compose file has `${KEY:?message}`. This one needs no example file.
+- The code stops where a fallback would be: `ENV["KEY"] || raise("no key")`, `ENV["KEY"] or abort("no key")`, `getenv("KEY") ?: throw ...`, `$_ENV["KEY"] ?? throw ...`, `os.getenv("KEY") or sys.exit("no key")`, `process.env.KEY ?? process.exit(1)`, `env::var("KEY").unwrap_or_else(|_| panic!("no key"))`, `let Ok(key) = env::var("KEY") else { panic!("no key") }`. In JavaScript also `process.env.KEY ?? fail("no key")`, when `fail` is in the same file and has the type `never`, or throws without a condition and never returns.
+- A Compose file has `${KEY:?message}`. This one needs no example file, and only an env file, an example file or a script can give it: what a container, a workflow or a chart sets does not reach Compose.
 
-A project without any such env file never said which variables belong in it. Many libraries are like that: whoever uses them, or a platform, sets what they read. There, what is missing is only possible, and `check` says how many variables that is about. `envstray example` makes the list.
+A project without any such env file never said which variables belong in it. Many libraries are like that: whoever uses them, or a platform, sets what they read. There, nothing is missing for certain, and `check` says how many variables that is about. `envstray example` makes the list.
 
-It is also only possible when one of these holds:
+A finding is shown and does not fail when one of these holds:
 
+- A Compose file sets the variable. Whoever starts the program with it has the variable, so the example may leave it out on purpose. The variable is still listed as not in the example.
+- A shell script hands it on with `export`. An assignment that is only for the script or for one command, as in `KEY=1 node a.js`, changes nothing, and neither does what one step of a workflow gets.
 - The code takes the value as it is: `connect(process.env.KEY)`. Whether it can do without is decided further on.
 - The place is in a branch, in a `try`, or behind `||` and the like, so it does not always run.
 - Other code of the program tests whether the variable is there, or was given a value for the field.
@@ -27,7 +30,7 @@ It is also only possible when one of these holds:
 - The name says that the variable is a choice, such as `SKIP_TESTS` and `CONFIRM`.
 - The function has left before in another mode: `if (mode !== "s3") return`, or a `return` that depends on another variable.
 - More than ten variables of one file would be certain through the same kind of thing, a library, a class or a function of the project. A program that runs does not miss that many, so more likely it was not understood.
-- Only a script, a task or a workflow uses it. Who runs it gives the variable.
+- Only a script, a task or a workflow uses it. Who runs it gives the variable. This is shown with `--verbose` and does not fail with `--strict` either.
 
 A duplicate is certain when the two values differ, in a file that everybody has. That nothing uses a variable is never certain.
 
@@ -768,7 +771,7 @@ A defined variable is reported as unused only when its name occurs nowhere else 
 
 ## When a variable counts as defined
 
-An entry in an env file, in an example file, in a Compose file or in a workflow defines a variable. So does code or a script that sets it, and an assignment in another configuration file: `KEY=1`, `KEY: 1`, `ENV KEY 1`, `ARG KEY`, or `name: KEY` as in a Kubernetes manifest. A list of names and `KEY: ${KEY}` define nothing.
+An entry in an env file, in an example file, in a Compose file or in a workflow defines a variable. So does code or a script that sets it, and an assignment in another configuration file: `KEY=1`, `KEY: 1`, `ENV KEY 1`, `ARG KEY`, or `name: KEY` as in a Kubernetes manifest. A list of names and `KEY: ${KEY}` define nothing. What a script assigns is there for scripts and for Compose, and not for the program. The same goes for what one step of a workflow gets, unless there is an example file: then the variable is listed as not in the example.
 
 Two kinds of definitions do not count, and are shown behind the finding:
 

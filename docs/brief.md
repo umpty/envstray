@@ -31,7 +31,7 @@ Each tool that was used ran in a container on the 16 repositories of the last ro
 
 1. **It fails a build only for what is certain.** It understands whether the code needs a variable or has a fallback for it, follows helper functions, constants, schemas and settings classes through the project, and says nothing about a variable that the platform provides or that a library reads by itself. How often it is wrong is counted in [accuracy.md](accuracy.md), on repositories it had not seen.
 2. **It sees the whole project.** Code in eight languages, every env file, Compose and CI workflows, and each part of a monorepo held against its own example file. One command, no configuration.
-3. **It does not show a secret.** The parser of env files hands on names and lines, and never a value. What could be a part of a value, such as the end of a password with a `$` in it, is not shown unless another file has that name. A random test puts a marker into values in every such form and looks for it in all output.
+3. **It does not show a secret.** The parser of env files hands on names and lines, and never a value. What could be a part of a value, such as the end of a password with a `$` in it, is not shown unless code, a definition or an env file has that name. In a shell script such a part cannot be told from a variable, and the README says so. A random test puts a marker into values in every such form and looks for it in all output.
 
 ## Stack
 

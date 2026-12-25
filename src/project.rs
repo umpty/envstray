@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use aho_corasick::AhoCorasick;
 
 use crate::check::is_above;
+use crate::config::Scope;
 use crate::file::{Content, FileFacts, code_regions, content, kind_of, read_file};
 use crate::kind::{self, Kind};
 use crate::known::is_laravel;
@@ -61,6 +62,17 @@ pub struct Defined {
     pub(crate) audience: Audience,
     /// Whether the same block gives the variable another value before.
     pub(crate) is_changed: bool,
+    /// Whether only one step of a workflow gets it.
+    pub(crate) is_in_step: bool,
+}
+
+/// A line of code or of a script that gives a variable a value.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Setting {
+    pub place: Place,
+    pub(crate) by: By,
+    /// Whether a script hands it on to what it starts.
+    pub(crate) is_exported: bool,
 }
 
 /// Who has the file with a definition.
@@ -89,7 +101,7 @@ pub struct Variable {
     pub uses: Vec<Use>,
     pub definitions: Vec<Defined>,
     /// Lines of code and scripts that set it.
-    pub sets: Vec<Place>,
+    pub sets: Vec<Setting>,
     /// Lines of example files that mention it in a comment.
     pub commented: Vec<Place>,
 }
@@ -208,6 +220,7 @@ impl Project {
     }
 
     fn combine(&mut self, mut files: Vec<FileFacts>) {
+        resolve_services(&mut files);
         resolve_constants(&mut files);
         resolve_helpers(&mut files);
         resolve_classes(&mut files, &mut self.prefixes);
@@ -332,7 +345,11 @@ impl Project {
         if !file.is_aside {
             for set in &file.facts.sets {
                 let variable = self.variables.entry(set.name.clone()).or_default();
-                variable.sets.push(place(set.line));
+                variable.sets.push(Setting {
+                    place: place(set.line),
+                    by,
+                    is_exported: set.is_exported,
+                });
             }
         }
         if file.kind == Kind::Example {
@@ -381,6 +398,7 @@ impl Project {
                 is_own: definition.is_own && !is_foreign && !file.is_aside,
                 audience,
                 is_changed: definition.is_changed && !file.is_aside && !is_offered,
+                is_in_step: definition.scope == Scope::Step,
             };
             if definition.is_doubtful {
                 doubtful.push(Doubtful::Defined(definition.name.clone(), defined));
@@ -537,6 +555,15 @@ impl Project {
                 places.map(move |place| (name, place.path.as_str(), place.line))
             })
             .collect();
+        // What a script gives itself or one command is known by its line.
+        let given: HashSet<(&str, &str, u32)> = exact
+            .iter()
+            .filter_map(|name| Some((*name, self.variables.get(*name)?)))
+            .flat_map(|(name, variable)| {
+                let places = variable.sets.iter().map(|set| &set.place);
+                places.map(move |place| (name, place.path.as_str(), place.line))
+            })
+            .collect();
         let threads = self.threads.unwrap_or(NonZeroUsize::MIN);
         let hits = map(
             threads,
@@ -560,7 +587,7 @@ impl Project {
                         continue;
                     }
                     mentions.is_in_code |= hit.is_code;
-                    if hit.is_assigned {
+                    if hit.is_assigned && !given.contains(&(name, path.as_str(), hit.line)) {
                         mentions.is_deployed |=
                             kind::is_deployment(&path) || kind::has_commands(&path);
                         mentions.assigned.get_or_insert_with(|| Place {
@@ -806,6 +833,18 @@ fn language(file: &FileFacts) -> Option<Language> {
     }
 }
 
+/// `configService.get("CHAT")` reads a section of the settings when the project
+/// wrote the service itself, unless it hands the name on to the one of `NestJS`.
+fn resolve_services(files: &mut [FileFacts]) {
+    let wraps = files.iter().any(|file| file.facts.wraps_service);
+    for file in files {
+        let mut reads = std::mem::take(&mut file.facts.by_own_service);
+        if wraps {
+            file.facts.reads.append(&mut reads);
+        }
+    }
+}
+
 /// Turns reads through a constant into reads of the variable that it names.
 fn resolve_constants(files: &mut [FileFacts]) {
     let mut everywhere: HashMap<(Language, String), BTreeSet<String>> = HashMap::new();
@@ -847,8 +886,7 @@ fn resolve_constants(files: &mut [FileFacts]) {
         }
         for set in std::mem::take(&mut file.facts.sets_by_constant) {
             let name = name_of(&set.name);
-            let line = set.line;
-            file.facts.sets.extend(name.map(|name| Set { name, line }));
+            file.facts.sets.extend(name.map(|name| Set { name, ..set }));
         }
     }
 }

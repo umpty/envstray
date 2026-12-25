@@ -8,7 +8,7 @@ use std::process::ExitCode;
 
 use clap::{Args, ColorChoice, CommandFactory, Parser, Subcommand, ValueEnum};
 
-use crate::check::{Finding, Problem as Wrong, Rules, check};
+use crate::check::{Finding, Problem as Wrong, Reader, Rules, check};
 use crate::example;
 use crate::pattern::Pattern;
 use crate::problem::{Note, escape};
@@ -43,8 +43,10 @@ A variable is reported as:
 A missing variable is certain when the code stops without it, and an env file
 that everybody has, such as .env.example, is above that code and lacks it. It is
 also certain when a Compose file stops without it. A duplicate is certain when
-the two values differ. Everything else is possible: the code may be able to do
-without, or the project may not say what it needs.
+the two values differ. Everything else is only shown: the code may be able to do
+without, or the project may not say what it needs. When the example file is
+complete, --strict fails for a new variable of any kind. What only scripts and
+workflows use is shown with --verbose and never fails.
 
 What only a file that git ignores defines, such as .env, counts as undefined,
 because nobody else has that file.
@@ -65,8 +67,8 @@ $NAME is taken for a variable, also inside a password.
 
 Exit codes:
   0  nothing certain found
-  1  something certain found, or with --strict something possible. What is
-     only unused never counts
+  1  something certain found, or with --strict anything that is missing or
+     defined twice
   2  wrong usage
   3  not everything could be read
 
@@ -146,7 +148,7 @@ struct Check {
     /// Also report variables that the code has a fallback for
     #[arg(long)]
     optional: bool,
-    /// Exit with 1 for what is possibly missing too
+    /// Exit with 1 for everything reported, except what is only unused
     #[arg(long)]
     strict: bool,
     /// Leave out variables with this name. * and ? are wildcards
@@ -348,12 +350,14 @@ fn run_check(options: &Check, is_colored: bool) -> io::Result<u8> {
     };
     let rules = Rules {
         with_optional: options.optional,
+        with_scripts: options.selection.verbose,
         ignore: options.ignore.clone(),
         only: options.only.clone(),
     };
     let result = check(&project, &rules);
     let fails = |finding: &Finding| {
-        finding.is_certain || options.strict && finding.problem != Wrong::Unused
+        let is_for_all = finding.problem != Wrong::Unused && finding.reader != Reader::Scripts;
+        finding.is_certain || options.strict && is_for_all
     };
     let code = if !is_complete {
         NOT_FINISHED
@@ -381,6 +385,12 @@ fn run_check(options: &Check, is_colored: bool) -> io::Result<u8> {
             complain(&format!(
                 "{} with a fallback left out, --optional shows them",
                 count(result.optional, "variable")
+            ));
+        }
+        if result.for_scripts > 0 {
+            complain(&format!(
+                "{} that only scripts and workflows use left out, --verbose shows them",
+                count(result.for_scripts, "variable")
             ));
         }
         if result.unlisted > 0 {
@@ -424,6 +434,7 @@ fn run_example(options: &Complete) -> io::Result<u8> {
     };
     let rules = Rules {
         with_optional: options.optional,
+        with_scripts: false,
         ignore: options.ignore.clone(),
         only: Vec::new(),
     };

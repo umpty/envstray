@@ -56,7 +56,7 @@ fn json_has_every_field() {
     ]);
     let run = tree.run(&["check", "--json", "--optional", "--quiet"]);
     let expected = [
-        r#"{"problem":"undefined","name":"OTHERS_ID","certain":false,"optional":true,"uses":[{"path":"b.js","line":2}],"definitions":[],"example":null,"similar":null}"#,
+        r#"{"problem":"undefined","name":"OTHERS_ID","certain":false,"optional":true,"uses":[{"path":"b.js","line":2}],"definitions":[],"example":".env.example","similar":null}"#,
         r#"{"problem":"undocumented","name":"API_TOKEN","certain":false,"optional":false,"uses":[{"path":"a.js","line":1}],"definitions":[{"path":"compose.yaml","line":4}],"example":".env.example","similar":null}"#,
         "",
     ];
@@ -332,4 +332,23 @@ fn verbose_tells_what_was_not_understood() {
     let run = tree.run(&["check"]);
     assert!(run.stderr.contains("not valid YAML") && !run.stderr.contains("computed"));
     assert_eq!(tree.run(&["check", "--quiet"]).stderr, "");
+}
+
+#[test]
+fn a_section_of_the_settings_of_the_project_is_no_variable() {
+    let user = |module: &str| {
+        format!(
+            "import {{ Chat, ConfigService }} from '{module}'\nconst isOn = this.configService.get<Chat>('CHAT').ENABLED\n"
+        )
+    };
+    let own = "export class ConfigService {\n  get(key) { return this.sections[key] }\n}\n";
+    let around = "import { ConfigService as Nest } from '@nestjs/config'\nexport class ConfigService {\n  get(key) { return this.nest.get(key) }\n}\n";
+    for (module, service, expected) in [
+        ("./config", own, &[][..]),
+        ("./config", around, &["undefined CHAT"]),
+        ("@nestjs/config", "", &["undefined CHAT"]),
+    ] {
+        let tree = Tree::new(&[("a.ts", &user(module)), ("config.ts", service)]);
+        assert_eq!(tree.findings(&[]), expected, "{module} {service}");
+    }
 }

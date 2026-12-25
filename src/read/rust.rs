@@ -112,6 +112,16 @@ fn need(tokens: &Tokens<'_>, start: usize, end: usize) -> Need {
         match method {
             "unwrap" | "expect" => return Need::Strict,
             "map" | "map_err" | "context" | "with_context" | "wrap_err" | "and_then" => {}
+            "unwrap_or_else" => {
+                let is_stop = tokens
+                    .partner(at + 2)
+                    .is_some_and(|close| stops(tokens, at + 3, close));
+                return if is_stop {
+                    Need::Strict
+                } else {
+                    Need::Optional
+                };
+            }
             _ => return Need::Optional,
         }
         let Some(close) = tokens.partner(at + 2) else {
@@ -119,10 +129,28 @@ fn need(tokens: &Tokens<'_>, start: usize, end: usize) -> Need {
         };
         at = close + 1;
     }
+    // `let Ok(key) = env::var("KEY") else { panic!() };`
+    let close = tokens.partner(at + 1);
+    if tokens.are(at, &["else", "{"]) && close.is_some_and(|close| stops(tokens, at + 2, close)) {
+        return Need::Strict;
+    }
     match tokens.need(start, at) {
         Need::Required => Need::Required,
         _ => Need::Optional,
     }
+}
+
+/// Whether the code between two places stops the program, whatever happens.
+fn stops(tokens: &Tokens<'_>, from: usize, to: usize) -> bool {
+    let mut decides = (from..to).filter(|at| matches!(tokens.text(*at), "if" | "match" | "return"));
+    let is_stop = |at: usize| {
+        matches!(tokens.text(at), "panic" | "unreachable") && tokens.text(at + 1) == "!"
+            || tokens.text(at) == "exit"
+                && tokens.text(at + 1) == "("
+                && at > 2
+                && tokens.text(at - 3) == "process"
+    };
+    decides.next().is_none() && (from..to).any(is_stop)
 }
 
 /// What the caller of a function that reads a variable does with the result. The

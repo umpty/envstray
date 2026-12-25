@@ -61,6 +61,8 @@ A search with regular expressions for the usual ways to read a variable gave 430
 
 How many certain findings are only shown as possible was not counted. A place counts as certain only when nothing speaks against it, so there are some.
 
+Another reader tried the other direction on seven repositories: code that stops without a new variable was added to each, and `check` exited with 1 in all seven. The same reader found stops that were read as fallbacks, such as `ENV["KEY"] || raise`, and a Compose file with `${KEY:?}` that stayed silent. Both are fixed since.
+
 ## Next to another tool
 
 envsonar 0.4.3 is the closest tool. On the 16 repositories of round 5 it ended with an error on 9, which have no example file at the root. On four of the others its findings were judged by the rule of that round:
