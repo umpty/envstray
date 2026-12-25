@@ -478,6 +478,8 @@ impl Project {
         exact: &BTreeSet<&str>,
         loose: &BTreeSet<&str>,
     ) -> HashMap<String, Mentions> {
+        // Capitals alone are found much faster.
+        let is_loose = !loose.is_empty();
         let mut patterns: BTreeMap<String, Vec<&str>> = BTreeMap::new();
         for name in exact.union(loose) {
             let spellings: &[&str] = if loose.contains(name) {
@@ -486,7 +488,10 @@ impl Project {
                 &["_"]
             };
             for between in spellings {
-                let spelling = name.replace('_', between).to_ascii_lowercase();
+                let mut spelling = name.replace('_', between);
+                if is_loose {
+                    spelling.make_ascii_lowercase();
+                }
                 let names = patterns.entry(spelling).or_default();
                 if !names.contains(name) {
                     names.push(name);
@@ -500,7 +505,7 @@ impl Project {
         // The number and the length of names are far below what it refuses.
         let Ok(search) = AhoCorasick::builder()
             .match_kind(aho_corasick::MatchKind::LeftmostLongest)
-            .ascii_case_insensitive(true)
+            .ascii_case_insensitive(is_loose)
             .build(patterns.keys())
         else {
             return found;
