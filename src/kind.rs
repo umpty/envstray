@@ -253,6 +253,12 @@ pub(crate) fn is_aside(path: &str) -> bool {
                     | "behat"
             ) || directory.starts_with("__")
                 || directory.starts_with("example")
+                || ["test-", "test_", "testutil"]
+                    .iter()
+                    .any(|word| directory.starts_with(word))
+                || ["-test", "_test", "-testing"]
+                    .iter()
+                    .any(|word| directory.ends_with(word))
                 || directory.ends_with("-tests")
                 || directory.ends_with("_tests")
                 || directory.ends_with("-e2e")
@@ -390,6 +396,8 @@ mod tests {
             "a_test.go",
             "tests/a.py",
             "test_a.py",
+            "src/test-support/a.ts",
+            "pkg/testutil/a.go",
         ] {
             assert!(is_aside(path), "{path}");
         }

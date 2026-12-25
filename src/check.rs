@@ -157,13 +157,36 @@ fn mentions(project: &Project, rules: &Rules) -> HashMap<String, Mentions> {
             continue;
         }
         if !variable.uses.is_empty() {
-            exact.insert(name);
+            if !is_provided(name) && !is_settled(variable) {
+                exact.insert(name);
+            }
         } else if !is_consumed(name) {
             loose.insert(name);
             exact.extend(project.stems(name));
         }
     }
     project.mentions(&exact, &loose)
+}
+
+/// Whether every place that uses the variable has an example file above it, so
+/// that no other file can change what is said about it.
+fn is_settled(variable: &Variable) -> bool {
+    let shown: BTreeSet<&str> = variable
+        .definitions
+        .iter()
+        .filter(|defined| defined.audience == Audience::Readers)
+        .map(|defined| &defined.place)
+        .chain(&variable.commented)
+        .map(|place| place.path.rsplit_once('/').map_or("", |(before, _)| before))
+        .collect();
+    let users: BTreeSet<&str> = variable
+        .uses
+        .iter()
+        .map(|found| found.place.path.as_str())
+        .collect();
+    users
+        .into_iter()
+        .all(|user| shown.iter().any(|directory| is_above(directory, user)))
 }
 
 impl Checker<'_> {

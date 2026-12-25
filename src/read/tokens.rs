@@ -607,8 +607,33 @@ impl<'a> Tokens<'a> {
             .unwrap_or(index)
     }
 
+    /// Whether the statement at `index` is the body of an `if` without braces, as
+    /// in `if (!key) key = process.env.KEY`.
+    fn is_behind_condition(&self, index: usize) -> bool {
+        let begin = self.statement_start(index);
+        let mut at = index;
+        while at > begin {
+            at -= 1;
+            let Some(open) = self.partner(at).filter(|open| *open < at) else {
+                if matches!(self.text(at), "(" | "[") {
+                    return false;
+                }
+                continue;
+            };
+            if open > 0 && self.text(at) == ")" && self.text(open - 1) == "if" {
+                // Without semicolons only the line tells where the body ends.
+                return self.line(at + 1) == self.line(index);
+            }
+            at = open;
+        }
+        false
+    }
+
     /// Whether the token at `index` is in a block that does not always run.
     fn is_in_branch(&self, index: usize) -> bool {
+        if !self.has_word_operators() && self.is_behind_condition(index) {
+            return true;
+        }
         let mut at = index;
         for _ in 0..DEPTH {
             let Some(open) = self.bracket_around(at) else {
@@ -964,6 +989,25 @@ impl<'a> Tokens<'a> {
     /// Whether the condition holds when the value between `start` and `end` is
     /// missing: `!value`, `value == ""`, `value is None`.
     fn is_absence_test(&self, start: usize, end: usize) -> bool {
+        // `!isNil(value)` is the opposite of `!value`, and `isNil(value)` alone
+        // asks for what is missing.
+        let first = start + usize::from(self.text(start) == "(");
+        let function = self.text(first).to_ascii_lowercase();
+        let asks_for_nothing = self.text(first + 1) == "("
+            && [
+                "isnil",
+                "isnull",
+                "isundefined",
+                "isempty",
+                "isblank",
+                "is_null",
+                "is_none",
+            ]
+            .iter()
+            .any(|name| function.starts_with(name));
+        if asks_for_nothing {
+            return !self.ends_operator(start, "!");
+        }
         let is_negated = self.ends_operator(start, "!") && !self.ends_operator(start, "!!")
             || start > 0 && matches!(self.text(start - 1), "not" | "empty");
         let is_empty = |at: usize| {

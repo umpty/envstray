@@ -146,6 +146,11 @@ const READS: &[(&str, &str, bool)] = &[
     ),
     (
         "a.ts",
+        "function a() {\n  if (cached) return cached\n  const key = process.env.KEY\n  if (!key) throw new Error('no key')\n}",
+        true,
+    ),
+    (
+        "a.ts",
         "function a() {\n  if (cached) { return cached }\n  const key = process.env.KEY\n  if (!key) { throw new Error('no key') }\n}",
         true,
     ),
@@ -176,6 +181,31 @@ const READS: &[(&str, &str, bool)] = &[
     ),
     ("a.ts", "createEnv({ server: { KEY: z.string() } })", true),
     ("a.ts", "createEnv({ server: { KEY: ownSchema } })", false),
+    (
+        "a.ts",
+        "createEnv({ server: { KEY: z.preprocess((a) => !a, z.boolean()) } })",
+        false,
+    ),
+    (
+        "a.ts",
+        "f({ validationSchema: z.object({ KEY: z.string(), B_KEY: z.string(), C_KEY: z.string() }) })",
+        false,
+    ),
+    (
+        "a.ts",
+        "const key = process.env.KEY\nif (!isNil(key)) { throw new Error('old') }",
+        false,
+    ),
+    (
+        "a.ts",
+        "const key = process.env.KEY\nif (isNil(key)) { throw new Error('no key') }",
+        true,
+    ),
+    (
+        "a.ts",
+        "function a(key) {\n  if (!key) key = process.env.KEY;\n  if (!key) { throw new Error('no key') }\n}",
+        false,
+    ),
     (
         "a.py",
         "import os\na = (\n    Path(os.environ['KEY'])\n    if on\n    else 1\n)",
