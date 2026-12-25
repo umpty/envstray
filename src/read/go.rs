@@ -40,8 +40,8 @@ pub(super) fn read(tokens: &Tokens<'_>, facts: &mut Facts) {
                     tokens.add_read(facts, name, key, Need::Plain);
                 }
             }
-            "EnvVars" | "BindEnv" | "MustBindEnv" => {
-                let skipped = usize::from(word != "EnvVars");
+            "EnvVar" | "EnvVars" | "BindEnv" | "MustBindEnv" => {
+                let skipped = usize::from(word.ends_with("BindEnv"));
                 for (from, _) in tokens.arguments(index + 1).into_iter().skip(skipped) {
                     list(tokens, from, facts);
                 }

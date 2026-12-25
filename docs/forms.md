@@ -364,6 +364,8 @@ flag := cli.StringFlag{Name: "key", EnvVars: []string{"KEY"}}
 
 flag := cli.StringFlag{Name: "key", Sources: cli.EnvVars("KEY")}
 
+flag := cli.StringFlag{Name: "key", Sources: cli.NewValueSourceChain(cli.EnvVar("KEY"))}
+
 viper.BindEnv("key", "KEY")
 ```
 
