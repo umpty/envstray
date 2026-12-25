@@ -29,21 +29,22 @@ envstray check
 ```
 
 ```
-Used, defined nowhere
-  DATABASE_URI  src/db.ts:3 (similar: DATABASE_URL)
-  STRIPE_KEY    src/hook.ts:2, src/pay.ts:1
+Required and missing
+  STRIPE_KEY    src/pay.py:4 (only in .env:2)
 
-Missing from .env.example
-  REDIS_URI     src/queue.ts:2
-
-Defined, never used
-  OLD_FLAG      .env.example:2
-
-Defined twice
+Defined twice with different values
   PORT          .env.example:3, .env.example:5
+
+Possibly missing
+  DATABASE_URI  src/db.ts:3 (similar: DATABASE_URL)
+
+Defined, no use found
+  OLD_FLAG      .env.example:2
 ```
 
-It exits with 1 when it finds something, so it fits in a pipeline as it is. No value of a variable is ever printed, and no file leaves your machine.
+It exits with 1 when something is certain: the program stops without the variable, or a file gives it two different values. The rest is shown and does not fail, because the code may be able to do without. `--strict` makes what is possibly missing fail too. That nothing uses a variable never fails.
+
+What only a private file such as `.env` defines counts as missing, so the result is the same on your machine and in a pipeline. No value of a variable is ever printed, and no file leaves your machine.
 
 To add the missing names to the example file, without values, or to make one:
 
@@ -55,7 +56,7 @@ envstray example
 More examples:
 
 ```sh
-envstray check --only undefined --ignore 'LEGACY_*' apps/web
+envstray check --strict --ignore 'LEGACY_*' apps/web
 envstray check --json
 envstray list --name 'STRIPE_*'
 ```

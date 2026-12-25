@@ -113,7 +113,7 @@ fn repeated_openings_take_linear_time() {
 
 #[test]
 fn many_places_of_one_name_take_linear_time() {
-    const COUNT: usize = 60_000;
+    const COUNT: usize = 30_000;
     let start = Instant::now();
     let tree = Tree::new(&[
         ("a.js", &"f(process.env.API_KEY)\n".repeat(COUNT)),

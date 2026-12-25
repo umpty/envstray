@@ -1,7 +1,7 @@
 //! Go, with struct tags and the usual libraries for flags and settings.
 
 use super::tokens::Tokens;
-use super::{Facts, Need, Set, is_loud_name, is_name};
+use super::{Facts, Need, is_loud_name, is_name};
 
 pub(super) fn read(tokens: &Tokens<'_>, facts: &mut Facts) {
     for index in 0..tokens.len() {
@@ -27,14 +27,14 @@ pub(super) fn read(tokens: &Tokens<'_>, facts: &mut Facts) {
                 let need = lookup_need(tokens, close + 1);
                 tokens.add_key(facts, key, (start, close + 1), Some(need));
             }
-            "Setenv" => set(tokens, key, facts),
+            "Setenv" => tokens.add_set_at(facts, key),
             // `fmt.Sprintf("%s=%s", name, value)`
             "Sprintf"
                 if tokens
                     .literal(key)
                     .is_some_and(|text| text.starts_with("%s=")) =>
             {
-                set(tokens, key + 2, facts);
+                tokens.add_set_at(facts, key + 2);
             }
             "ExpandEnv" => {
                 let text = tokens.literal(key).unwrap_or_default();
@@ -84,25 +84,6 @@ pub(super) fn read(tokens: &Tokens<'_>, facts: &mut Facts) {
     }
 }
 
-/// Notes that the variable named at `at` is given a value.
-fn set(tokens: &Tokens<'_>, at: usize, facts: &mut Facts) {
-    if let Some(name) = tokens.literal(at) {
-        tokens.add_set(facts, name, at);
-        return;
-    }
-    // The last word of `package.Name`.
-    let last = (at..at + 6)
-        .step_by(2)
-        .take_while(|at| tokens.word(*at).is_some())
-        .find(|at| tokens.text(at + 1) != ".");
-    if let Some(name) = last.and_then(|at| tokens.word(at)) {
-        facts.sets_by_constant.push(Set {
-            name: name.to_owned(),
-            line: tokens.line(at),
-        });
-    }
-}
-
 /// `"NAME=value"` and `Name + "=" + value` in the environment of a command.
 fn entry(tokens: &Tokens<'_>, index: usize, text: &str, facts: &mut Facts) {
     let Some((name, _)) = text.split_once('=') else {
@@ -111,7 +92,7 @@ fn entry(tokens: &Tokens<'_>, index: usize, text: &str, facts: &mut Facts) {
     if is_loud_name(name) {
         tokens.add_set(facts, name, index);
     } else if name.is_empty() && index > 1 && tokens.text(index - 1) == "+" {
-        set(tokens, index - 2, facts);
+        tokens.add_set_at(facts, index - 2);
     }
 }
 

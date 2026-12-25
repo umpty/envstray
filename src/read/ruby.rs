@@ -30,9 +30,9 @@ fn element(tokens: &Tokens<'_>, index: usize, end: usize, facts: &mut Facts) {
     let key = index + 2;
     let is_equal = tokens.text(end) == "=" && !matches!(tokens.text(end + 1), "=" | "~" | ">");
     let is_default = tokens.is_operator(end, "||=");
-    if let (true, Some(name)) = (is_equal || is_default, tokens.literal(key)) {
-        tokens.add_set(facts, name, index);
-        if is_default {
+    if is_equal || is_default {
+        tokens.add_set_at(facts, key);
+        if let (true, Some(name)) = (is_default, tokens.literal(key)) {
             tokens.add_read(facts, name, index, Need::Optional);
         }
         return;

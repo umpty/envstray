@@ -655,6 +655,7 @@ fn hits(root: &Path, path: &Path, search: &AhoCorasick) -> Vec<Hit> {
             .is_some_and(|name| kind::of(name, "") == Kind::Other);
     // An example of a configuration shows most names in comments.
     let is_example = kind::is_example(&name);
+    let takes_nothing = is_example || kind::is_dockerfile(&name);
     let is_in_code = |at: usize| {
         spans.as_ref().is_some_and(|spans| {
             let after = spans.partition_point(|(start, _)| *start <= at);
@@ -684,7 +685,7 @@ fn hits(root: &Path, path: &Path, search: &AhoCorasick) -> Vec<Hit> {
                 text: text[at..end].to_owned(),
                 line: source.line(at),
                 is_code,
-                is_assigned: !is_code && is_assigned(text, at, end, is_example),
+                is_assigned: !is_code && is_assigned(text, at, end, takes_nothing),
             })
         })
         .collect()
@@ -692,8 +693,9 @@ fn hits(root: &Path, path: &Path, search: &AhoCorasick) -> Vec<Hit> {
 
 /// Whether a configuration gives a value to the name between `at` and `end`:
 /// `NAME=1`, `"NAME": 1`, `ENV NAME 1`, or `name: NAME` before a `value:`. A list
-/// of names does not, and neither does `NAME: $NAME`.
-fn is_assigned(text: &str, at: usize, end: usize, is_example: bool) -> bool {
+/// of names does not, and neither does `NAME: $NAME`. `takes_nothing` tells that
+/// `NAME=` does as well.
+fn is_assigned(text: &str, at: usize, end: usize, takes_nothing: bool) -> bool {
     /// More than any line needs.
     const FAR: usize = 200;
     let begin = text.floor_char_boundary(at.saturating_sub(FAR));
@@ -723,15 +725,15 @@ fn is_assigned(text: &str, at: usize, end: usize, is_example: bool) -> bool {
     let value = [":=", "?=", "+=", "=", ":"]
         .iter()
         .find_map(|sign| after.strip_prefix(sign))
-        .filter(|value| !value.starts_with(['=', ':', '/', '>']));
+        .filter(|value| !value.starts_with(['=', ':', '>']) && !after.starts_with("://"));
     let Some(value) = value else {
         return false;
     };
     let value = value
         .trim()
         .trim_matches(|sign: char| is_quote(sign) || sign == ',');
-    if value.is_empty() {
-        return is_example;
+    if matches!(value, "" | "\\") {
+        return takes_nothing;
     }
     let bare = value.trim_start_matches(|sign: char| "${%( ".contains(sign));
     let bare = bare.strip_prefix("env.").unwrap_or(bare);

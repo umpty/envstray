@@ -278,7 +278,12 @@ pub(crate) fn is_deployment(path: &str) -> bool {
     matches!(extension, "tf" | "tfvars" | "hcl" | "nomad" | "bicep")
         || name.starts_with("serverless.")
         || name.starts_with("wrangler.")
-        || name.to_ascii_lowercase().contains("dockerfile")
+        || is_dockerfile(path)
+}
+
+pub(crate) fn is_dockerfile(path: &str) -> bool {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    name.to_ascii_lowercase().contains("dockerfile")
 }
 
 /// Whether a Compose file is one of a collection that the program offers, whose

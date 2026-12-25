@@ -189,8 +189,9 @@ impl<'a> Reader<'a> {
         let is_equal =
             |at: usize| tokens.text(at) == "=" && !matches!(tokens.text(at + 1), "=" | ">");
         if is_equal(end) {
-            if let Some(name) = name {
-                tokens.add_set(facts, name, start);
+            match name {
+                Some(name) => tokens.add_set(facts, name, start),
+                None => tokens.add_set_at(facts, key),
             }
             return;
         }

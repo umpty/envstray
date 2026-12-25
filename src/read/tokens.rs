@@ -230,6 +230,26 @@ impl<'a> Tokens<'a> {
         }
     }
 
+    /// Notes that the variable is given a value whose name is at `at`, itself or
+    /// in a constant.
+    pub(super) fn add_set_at(&self, facts: &mut Facts, at: usize) {
+        if let Some(name) = self.literal(at) {
+            self.add_set(facts, name, at);
+            return;
+        }
+        // The last word of `package.Name`.
+        let last = (at..at + 6)
+            .step_by(2)
+            .take_while(|at| self.word(*at).is_some())
+            .find(|at| self.text(at + 1) != ".");
+        if let Some(name) = last.and_then(|at| self.word(at)) {
+            facts.sets_by_constant.push(Set {
+                name: name.to_owned(),
+                line: self.line(at),
+            });
+        }
+    }
+
     /// Notes the read of the variable named at `key`, in an expression that runs
     /// from `start` up to `end`. `need` is asked when the name is known.
     pub(super) fn add_key(
@@ -1224,7 +1244,7 @@ impl<'a> Tokens<'a> {
                         is_sure_to_run: !self.is_alternative(index) && !self.is_in_branch(index),
                         read: Read {
                             name: text.to_owned(),
-                            need: need(start()),
+                            need: self.need_in_context(index, need(start())),
                             line: self.line(from),
                         },
                     });

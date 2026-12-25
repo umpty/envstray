@@ -393,6 +393,14 @@ fn only_an_assignment_in_a_configuration_defines() {
         ("Makefile", "run:\n\techo $(TABLE_NAME)\n", false),
         ("Dockerfile", "ENV TABLE_NAME 1\n", true),
         ("Dockerfile", "ARG TABLE_NAME\n", true),
+        (
+            "Dockerfile",
+            "ENV A=1 \\\n  TABLE_NAME=/data/a \\\n  B=\n",
+            true,
+        ),
+        ("Dockerfile", "ENV A=1 \\\n  TABLE_NAME= \\\n  B=1\n", true),
+        ("a.ini", "TABLE_NAME=\n", false),
+        ("a.ini", "a=TABLE_NAME://b\n", false),
         ("Dockerfile", "RUN echo $TABLE_NAME\n", false),
         ("k8s/app.yaml", "- name: TABLE_NAME\n  value: a\n", true),
         ("k8s/app.yaml", "data:\n  TABLE_NAME: a\n", true),
@@ -591,6 +599,46 @@ fn many_through_one_class_are_not_certain() {
         let tree = Tree::new(&[("a.py", &code)]);
         assert_eq!(tree.certain(&[]).len(), expected, "{code}");
     }
+}
+
+#[test]
+fn a_name_in_a_constant_is_set_as_well() {
+    let read = "import os\nfrom names import NAME\nos.environ[NAME]\n";
+    for (path, code) in [
+        ("b.py", "import os\nos.environ.setdefault(NAME, '1')\n"),
+        ("b.py", "import os\nos.environ[names.NAME] = '1'\n"),
+    ] {
+        let tree = Tree::new(&[
+            ("names.py", "NAME = 'API_KEY'\n"),
+            ("a.py", read),
+            (path, code),
+        ]);
+        assert_eq!(tree.findings(&[]), [""; 0], "{code}");
+    }
+    for (path, code) in [
+        (
+            "a.ts",
+            "const NAME = 'API_KEY'\nprocess.env[NAME] = '1'\nf(process.env.API_KEY)\n",
+        ),
+        (
+            "a.rb",
+            "NAME = 'API_KEY'\nENV[NAME] = '1'\nENV.fetch(NAME)\n",
+        ),
+        (
+            "a.rs",
+            "const NAME: &str = \"API_KEY\";\nfn a() { env::set_var(NAME, \"1\"); env::var(NAME).unwrap(); }\n",
+        ),
+    ] {
+        assert_eq!(Tree::new(&[(path, code)]).findings(&[]), [""; 0], "{code}");
+    }
+}
+
+#[test]
+fn a_function_with_the_name_of_a_known_one_changes_nothing() {
+    let own = "package a\nfunc Getenv(name string) string { v := os.Getenv(name); if v == \"\" { log.Fatal(name) }; return v }\n";
+    let code = "package b\nfunc b() error { if on { if os.Getenv(\"API_KEY\") == \"\" { return fmt.Errorf(\"no key\") } }; return nil }\n";
+    let tree = Tree::new(&[("a.go", own), ("b.go", code)]);
+    assert_eq!(tree.certain(&[]), [""; 0]);
 }
 
 #[test]
