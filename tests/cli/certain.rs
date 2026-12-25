@@ -136,6 +136,16 @@ const READS: &[(&str, &str, bool)] = &[
     ),
     (
         "a.ts",
+        "function a() {\n  if (process.env.OTHER_KEY) {\n    f()\n    return\n  }\n  const key = process.env.KEY\n  if (!key) { throw new Error('no key') }\n}",
+        false,
+    ),
+    (
+        "a.ts",
+        "function a() {\n  if (!process.env.OTHER_KEY) { throw new Error('no key') }\n  if (!process.env.KEY) { throw new Error('no key') }\n}",
+        true,
+    ),
+    (
+        "a.ts",
         "function a() {\n  if (cached) { return cached }\n  const key = process.env.KEY\n  if (!key) { throw new Error('no key') }\n}",
         true,
     ),

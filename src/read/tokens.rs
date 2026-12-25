@@ -477,13 +477,18 @@ impl<'a> Tokens<'a> {
     /// as after `if (mode !== "s3") return`.
     fn is_after_switch(&self, index: usize) -> bool {
         const FAR: usize = 400;
-        /// Whether a condition compares something with a text or asks for a mode.
+        /// Whether a condition asks for a mode: it compares something with a text
+        /// or looks at another variable.
         fn is_about_mode(tokens: &Tokens<'_>, from: usize, to: usize) -> bool {
             (from..to).any(|at| {
                 let is_compared = ["==", "!="].iter().any(|sign| tokens.is_operator(at, sign))
                     && (at + 2..at + 4)
                         .any(|at| tokens.literal(at).is_some_and(|text| !text.is_empty()));
-                is_compared || tokens.text(at).to_ascii_lowercase().contains("enabled")
+                let text = tokens.text(at);
+                // `if (process.env.URL) return` needs no other variable then.
+                is_compared
+                    || matches!(text, "env" | "ENV" | "environ" | "getenv" | "Getenv")
+                    || text.to_ascii_lowercase().contains("enabled")
             })
         }
         let returns = |from: usize, to: usize| {

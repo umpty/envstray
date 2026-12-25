@@ -1,7 +1,7 @@
 //! Reads one file of a project.
 
 use std::fs::File;
-use std::io::{self, Read as _};
+use std::io::{self, Read as _, Seek as _};
 use std::path::{Path, PathBuf};
 
 use crate::config::{self, Config, Definition};
@@ -50,6 +50,26 @@ pub(crate) enum Content {
     Binary,
 }
 
+/// Reads the beginning of a file. On Windows nobody can read a file that another
+/// run of this program has locked, so this waits until it is free.
+fn bytes(path: &Path, most: u64) -> io::Result<Vec<u8>> {
+    const LOCKED: i32 = 33;
+    let mut bytes = Vec::new();
+    let file = File::open(path)?;
+    match (&file).take(most).read_to_end(&mut bytes) {
+        Err(error) if cfg!(windows) && error.raw_os_error() == Some(LOCKED) => {
+            file.lock_shared()?;
+            bytes.clear();
+            (&file).rewind()?;
+            (&file).take(most).read_to_end(&mut bytes)?;
+        }
+        result => {
+            result?;
+        }
+    }
+    Ok(bytes)
+}
+
 /// Reads a file that is of this kind by its name.
 pub(crate) fn content(path: &Path, kind: Kind) -> io::Result<Content> {
     let limit = if kind == Kind::Other {
@@ -57,8 +77,7 @@ pub(crate) fn content(path: &Path, kind: Kind) -> io::Result<Content> {
     } else {
         MAX_CODE_SIZE
     };
-    let mut bytes = Vec::new();
-    File::open(path)?.take(limit + 1).read_to_end(&mut bytes)?;
+    let bytes = bytes(path, limit + 1)?;
     if memchr::memchr(0, &bytes[..bytes.len().min(PROBE)]).is_some() {
         return Ok(Content::Binary);
     }
