@@ -1065,7 +1065,9 @@ impl<'a> Tokens<'a> {
             if is_stop && is_passed_on {
                 return None;
             }
-            if is_stop && has_condition {
+            // An error that is returned leaves it to the caller whether to stop.
+            let is_returned = self.language == Language::Go && matches!(text, "New" | "Errorf");
+            if is_stop && (has_condition || is_returned) {
                 return Some(Need::Plain);
             }
             if is_stop {

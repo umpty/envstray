@@ -21,6 +21,7 @@ It is only possible when one of these holds:
 - The place is in a branch, in a `try`, or behind `||` and the like, so it does not always run.
 - Other code of the program tests whether the variable is there, or was given a value for the field.
 - The error says that a feature is disabled, unavailable or forbidden.
+- A function in Go returns an error. Its caller decides whether to stop, unlike with `log.Fatal` and `panic`.
 - The name says that the variable is a choice, such as `SKIP_TESTS` and `CONFIRM`.
 - The function has left before in another mode: `if (mode !== "s3") return`, or a `return` that depends on another variable.
 - More than ten variables of one file would be certain through the same kind of thing, a library, a class or a function of the project. A program that runs does not miss that many, so more likely it was not understood.

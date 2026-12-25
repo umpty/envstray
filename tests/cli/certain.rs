@@ -182,6 +182,16 @@ const READS: &[(&str, &str, bool)] = &[
     ("a.ts", "createEnv({ server: { KEY: z.string() } })", true),
     ("a.ts", "createEnv({ server: { KEY: ownSchema } })", false),
     (
+        "a.go",
+        "package a\nfunc a() error { if os.Getenv(\"KEY\") == \"\" { return errors.New(\"no key\") }; return nil }",
+        false,
+    ),
+    (
+        "a.go",
+        "package a\ntype a struct { Key string `env:\"KEY,required\"` }",
+        true,
+    ),
+    (
         "a.ts",
         "createEnv({ server: { KEY: z.preprocess((a) => !a, z.boolean()) } })",
         false,
@@ -346,6 +356,11 @@ fn a_duplicate_is_certain_when_it_contradicts() {
         (
             ".env.example",
             "PORT=1\nPORT=1 # the same\n".to_owned(),
+            false,
+        ),
+        (
+            ".env.example",
+            "PORT=$HOST\nPORT=${PORT/a/b}\n".to_owned(),
             false,
         ),
         (".env.example", "PORT=\nPORT=\n".to_owned(), false),
