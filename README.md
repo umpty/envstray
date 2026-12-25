@@ -4,8 +4,6 @@
 
 Finds environment variables that code uses and nothing defines, that are defined and never used, or that the example file leaves out.
 
-Not released yet.
-
 ## Install and update
 
 Linux and macOS:
@@ -81,7 +79,7 @@ In a monorepo each part is held against the nearest example file above it.
 
 Each version was run on public repositories that it had never seen, and its findings were looked up by hand. In the last round, on 48 repositories, 2 findings were certain and both were right. 350 were only listed, and of 55 of those, taken at random, 33 were wrong: mostly the program can do without the variable, or a library reads it by itself.
 
-Two certain findings are too few to promise anything. In the rounds before, with looser rules, between 18% and 95% of the certain ones were wrong. [docs/accuracy.md](docs/accuracy.md) has every round, the repositories, and what is wrong most often.
+Two certain findings are too few to promise anything, and some rules have changed since. In the rounds before, with looser rules, between 18% and 95% of the certain ones were wrong. [docs/accuracy.md](docs/accuracy.md) has every round, the repositories, and what is wrong most often.
 
 A repository of 12,000 files takes about 0.5 seconds on 4 cores.
 
