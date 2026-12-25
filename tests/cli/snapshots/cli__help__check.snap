@@ -59,9 +59,11 @@ A variable is reported as:
                 of it was found
   duplicate     one file defines it twice
 
-A finding is certain when reading the variable fails without it, when the code
-or a Compose file stops without it, or when a file gives it two different
-values. Everything else is possible: the code may be able to do without.
+A missing variable is certain when the code stops without it, and an env file
+that everybody has, such as .env.example, is above that code and lacks it. It is
+also certain when a Compose file stops without it. A duplicate is certain when
+the two values differ. Everything else is possible: the code may be able to do
+without, or the project may not say what it needs.
 
 What only a file that git ignores defines, such as .env, counts as undefined,
 because nobody else has that file.

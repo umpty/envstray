@@ -38,6 +38,7 @@ pub(super) fn read(tokens: &Tokens<'_>, facts: &mut Facts) {
         tokens,
         names: Vec::new(),
         has_schema: false,
+        is_checked: false,
     };
     reader.find_names(facts);
     for index in 0..tokens.len() {
@@ -54,6 +55,8 @@ struct Reader<'a> {
     /// Names that stand for the whole environment in this file.
     names: Vec<&'a str>,
     has_schema: bool,
+    /// Whether a schema is surely held against the environment.
+    is_checked: bool,
 }
 
 impl<'a> Reader<'a> {
@@ -100,7 +103,9 @@ impl<'a> Reader<'a> {
                     tokens.add_read(facts, name, index, Need::Optional);
                 }
             }
-            "createEnv" | "defineEnvVars" | "validationSchema" => self.has_schema = true,
+            "createEnv" | "defineEnvVars" => (self.has_schema, self.is_checked) = (true, true),
+            // Of a form as well as of the environment.
+            "validationSchema" => self.has_schema = true,
             _ => {}
         }
     }
@@ -189,8 +194,9 @@ impl<'a> Reader<'a> {
         let is_equal =
             |at: usize| tokens.text(at) == "=" && !matches!(tokens.text(at + 1), "=" | ">");
         if is_equal(end) {
-            if let Some(name) = name {
-                tokens.add_set(facts, name, start);
+            match name {
+                Some(name) => tokens.add_set(facts, name, start),
+                None => tokens.add_set_at(facts, key),
             }
             return;
         }
@@ -229,7 +235,9 @@ impl<'a> Reader<'a> {
         {
             tokens.add_read(facts, name, before, Need::Optional);
         } else if tokens.text(before) == "(" && before > 0 {
-            self.has_schema |= VALIDATORS.contains(&tokens.text(before - 1));
+            let is_checked = VALIDATORS.contains(&tokens.text(before - 1));
+            self.has_schema |= is_checked;
+            self.is_checked |= is_checked;
         }
     }
 
@@ -415,27 +423,34 @@ impl<'a> Reader<'a> {
 
     /// Whether the type at `at` is one of a library, so that everything about it
     /// is here to see.
-    fn is_known_type(&self, at: usize) -> bool {
-        matches!(
-            self.tokens.text(at),
-            "z" | "zod"
-                | "str"
-                | "bool"
-                | "num"
-                | "url"
-                | "email"
-                | "host"
-                | "port"
-                | "json"
-                | "Joi"
-                | "joi"
-                | "yup"
-                | "v"
-                | "t"
-                | "Schema"
-                | "S"
-                | "Type"
-        )
+    fn is_known_type(&self, at: usize, end: usize) -> bool {
+        let handles_nothing = (at..end).any(|at| {
+            matches!(
+                self.tokens.text(at),
+                "preprocess" | "union" | "or" | "any" | "unknown" | "undefined" | "custom" | "lazy"
+            )
+        });
+        !handles_nothing
+            && matches!(
+                self.tokens.text(at),
+                "z" | "zod"
+                    | "str"
+                    | "bool"
+                    | "num"
+                    | "url"
+                    | "email"
+                    | "host"
+                    | "port"
+                    | "json"
+                    | "Joi"
+                    | "joi"
+                    | "yup"
+                    | "v"
+                    | "t"
+                    | "Schema"
+                    | "S"
+                    | "Type"
+            )
     }
 
     /// Whether a value in the object is an object again, which no variable is.
@@ -462,7 +477,7 @@ impl<'a> Reader<'a> {
                 || to == from + 3 && self.is_optional_type(self.tokens.text(from + 2));
             let need = if is_optional {
                 Need::Optional
-            } else if self.has_schema && self.is_known_type(from + 2) {
+            } else if self.is_checked && self.is_known_type(from + 2, to) {
                 facts.inferred.insert(name.to_owned());
                 Need::Strict
             } else {

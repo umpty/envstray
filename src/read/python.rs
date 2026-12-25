@@ -176,9 +176,7 @@ fn environment(tokens: &Tokens<'_>, start: usize, end: usize, facts: &mut Facts)
         }
         let is_equal = tokens.text(close + 1) == "=" && tokens.text(close + 2) != "=";
         if is_equal {
-            if let Some(name) = tokens.literal(end + 1) {
-                tokens.add_set(facts, name, start);
-            }
+            tokens.add_set_at(facts, end + 1);
             return;
         }
         let need = Some(Need::Strict);
@@ -200,8 +198,8 @@ fn environment(tokens: &Tokens<'_>, start: usize, end: usize, facts: &mut Facts)
     match tokens.text(end + 1) {
         "get" | "pop" => function(tokens, start, end + 2, facts),
         "setdefault" => {
+            tokens.add_set_at(facts, end + 3);
             if let Some(name) = tokens.literal(end + 3) {
-                tokens.add_set(facts, name, start);
                 tokens.add_read(facts, name, start, Need::Optional);
             }
         }
@@ -247,6 +245,8 @@ fn settings(tokens: &Tokens<'_>, index: usize, has_library: bool, facts: &mut Fa
         let open = (index + 2..index + 6).find(|at| tokens.text(*at) == "(");
         if let Some(open) = open.filter(|open| tokens.text(open - 1).ends_with("Env")) {
             for (from, _) in tokens.arguments(open) {
+                // `Env(**DEFAULTS)` has defaults from elsewhere.
+                facts.has_other_defaults |= tokens.are(from, &["*", "*"]);
                 let name = tokens.text(from);
                 if tokens.text(from + 1) == "=" && is_loud_name(name) {
                     tokens.add_read(facts, name, from, Need::Optional);
@@ -277,7 +277,7 @@ fn settings(tokens: &Tokens<'_>, index: usize, has_library: bool, facts: &mut Fa
     });
     let need = if has_default {
         Need::Optional
-    } else if has_library {
+    } else if has_library && !facts.has_other_defaults {
         facts.inferred.insert(name.to_owned());
         Need::Strict
     } else {

@@ -57,11 +57,7 @@ pub(super) fn read(tokens: &Tokens<'_>, facts: &mut Facts) {
                 let need = need(tokens, start, close + 1);
                 tokens.add_key(facts, key, (start, close + 1), Some(need));
             }
-            "set_var" => {
-                if let Some(name) = tokens.literal(key) {
-                    tokens.add_set(facts, name, index);
-                }
-            }
+            "set_var" => tokens.add_set_at(facts, key),
             // `Command::env` has a second argument, the `env` of clap has not.
             "env" if index > 0 && tokens.text(index - 1) == "." && close == key + 1 => {
                 if let Some(name) = tokens.literal(key) {

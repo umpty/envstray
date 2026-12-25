@@ -204,7 +204,7 @@ pub(crate) fn is_aside(path: &str) -> bool {
     let name = name.to_ascii_lowercase();
     let is_test_file = [
         ".test.", ".tests.", ".spec.", ".stories.", ".cy.", ".mock.", "_test.", "_tests.", "_spec.",
-        "_bench.", "_benchmark.", ".fixture.",
+        "_bench.", "_benchmark.", ".bench.", ".fixture.", "test_util",
     ]
     .iter()
     .any(|part| name.contains(part))
@@ -253,6 +253,12 @@ pub(crate) fn is_aside(path: &str) -> bool {
                     | "behat"
             ) || directory.starts_with("__")
                 || directory.starts_with("example")
+                || ["test-", "test_", "testutil"]
+                    .iter()
+                    .any(|word| directory.starts_with(word))
+                || ["-test", "_test", "-testing"]
+                    .iter()
+                    .any(|word| directory.ends_with(word))
                 || directory.ends_with("-tests")
                 || directory.ends_with("_tests")
                 || directory.ends_with("-e2e")
@@ -278,7 +284,12 @@ pub(crate) fn is_deployment(path: &str) -> bool {
     matches!(extension, "tf" | "tfvars" | "hcl" | "nomad" | "bicep")
         || name.starts_with("serverless.")
         || name.starts_with("wrangler.")
-        || name.to_ascii_lowercase().contains("dockerfile")
+        || is_dockerfile(path)
+}
+
+pub(crate) fn is_dockerfile(path: &str) -> bool {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    name.to_ascii_lowercase().contains("dockerfile")
 }
 
 /// Whether a Compose file is one of a collection that the program offers, whose
@@ -385,6 +396,8 @@ mod tests {
             "a_test.go",
             "tests/a.py",
             "test_a.py",
+            "src/test-support/a.ts",
+            "pkg/testutil/a.go",
         ] {
             assert!(is_aside(path), "{path}");
         }

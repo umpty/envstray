@@ -230,6 +230,26 @@ impl<'a> Tokens<'a> {
         }
     }
 
+    /// Notes that the variable is given a value whose name is at `at`, itself or
+    /// in a constant.
+    pub(super) fn add_set_at(&self, facts: &mut Facts, at: usize) {
+        if let Some(name) = self.literal(at) {
+            self.add_set(facts, name, at);
+            return;
+        }
+        // The last word of `package.Name`.
+        let last = (at..at + 6)
+            .step_by(2)
+            .take_while(|at| self.word(*at).is_some())
+            .find(|at| self.text(at + 1) != ".");
+        if let Some(name) = last.and_then(|at| self.word(at)) {
+            facts.sets_by_constant.push(Set {
+                name: name.to_owned(),
+                line: self.line(at),
+            });
+        }
+    }
+
     /// Notes the read of the variable named at `key`, in an expression that runs
     /// from `start` up to `end`. `need` is asked when the name is known.
     pub(super) fn add_key(
@@ -587,8 +607,33 @@ impl<'a> Tokens<'a> {
             .unwrap_or(index)
     }
 
+    /// Whether the statement at `index` is the body of an `if` without braces, as
+    /// in `if (!key) key = process.env.KEY`.
+    fn is_behind_condition(&self, index: usize) -> bool {
+        let begin = self.statement_start(index);
+        let mut at = index;
+        while at > begin {
+            at -= 1;
+            let Some(open) = self.partner(at).filter(|open| *open < at) else {
+                if matches!(self.text(at), "(" | "[") {
+                    return false;
+                }
+                continue;
+            };
+            if open > 0 && self.text(at) == ")" && self.text(open - 1) == "if" {
+                // Without semicolons only the line tells where the body ends.
+                return self.line(at + 1) == self.line(index);
+            }
+            at = open;
+        }
+        false
+    }
+
     /// Whether the token at `index` is in a block that does not always run.
     fn is_in_branch(&self, index: usize) -> bool {
+        if !self.has_word_operators() && self.is_behind_condition(index) {
+            return true;
+        }
         let mut at = index;
         for _ in 0..DEPTH {
             let Some(open) = self.bracket_around(at) else {
@@ -631,6 +676,10 @@ impl<'a> Tokens<'a> {
                             | "match"
                     )
             });
+            // `with suppress(KeyError):`
+            let is_branch = is_branch
+                || self.text(*start) == "with"
+                    && (*start..*start + 6).any(|at| self.text(at) == "suppress");
             // `if __name__ == "__main__":` is where a program begins.
             if is_branch && self.text(start + 1) != "__name__" {
                 return true;
@@ -944,6 +993,25 @@ impl<'a> Tokens<'a> {
     /// Whether the condition holds when the value between `start` and `end` is
     /// missing: `!value`, `value == ""`, `value is None`.
     fn is_absence_test(&self, start: usize, end: usize) -> bool {
+        // `!isNil(value)` is the opposite of `!value`, and `isNil(value)` alone
+        // asks for what is missing.
+        let first = start + usize::from(self.text(start) == "(");
+        let function = self.text(first).to_ascii_lowercase();
+        let asks_for_nothing = self.text(first + 1) == "("
+            && [
+                "isnil",
+                "isnull",
+                "isundefined",
+                "isempty",
+                "isblank",
+                "is_null",
+                "is_none",
+            ]
+            .iter()
+            .any(|name| function.starts_with(name));
+        if asks_for_nothing {
+            return !self.ends_operator(start, "!");
+        }
         let is_negated = self.ends_operator(start, "!") && !self.ends_operator(start, "!!")
             || start > 0 && matches!(self.text(start - 1), "not" | "empty");
         let is_empty = |at: usize| {
@@ -1001,7 +1069,9 @@ impl<'a> Tokens<'a> {
             if is_stop && is_passed_on {
                 return None;
             }
-            if is_stop && has_condition {
+            // An error that is returned leaves it to the caller whether to stop.
+            let is_returned = self.language == Language::Go && matches!(text, "New" | "Errorf");
+            if is_stop && (has_condition || is_returned) {
                 return Some(Need::Plain);
             }
             if is_stop {
@@ -1224,7 +1294,7 @@ impl<'a> Tokens<'a> {
                         is_sure_to_run: !self.is_alternative(index) && !self.is_in_branch(index),
                         read: Read {
                             name: text.to_owned(),
-                            need: need(start()),
+                            need: self.need_in_context(index, need(start())),
                             line: self.line(from),
                         },
                     });

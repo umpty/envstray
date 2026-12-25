@@ -117,8 +117,9 @@ pub(crate) fn read_file(root: &Path, path: &PathBuf, listing: &Listing) -> io::R
     let kind = kind::of(&name, "");
     let is_in_git = listing.shared.contains(path);
     let is_for_everybody = kind::is_for_everybody(&name);
-    // Without git the name has to tell.
-    let is_public = is_in_git && (listing.knows_git || kind == Kind::Example || is_for_everybody);
+    // Without git the name has to tell. An example is often in git although a
+    // rule such as `.env*` covers it.
+    let is_public = kind == Kind::Example || is_in_git && (listing.knows_git || is_for_everybody);
     let mut found = FileFacts {
         kind,
         is_aside: kind::is_aside(&name),

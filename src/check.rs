@@ -84,6 +84,9 @@ pub struct Report {
     pub findings: Vec<Finding>,
     /// Variables with a fallback that are neither defined nor in an example.
     pub optional: usize,
+    /// How many variables would be certainly missing if the project had a list of
+    /// what it needs.
+    pub unlisted: usize,
     pub assumed: Vec<Assumption>,
 }
 
@@ -157,13 +160,36 @@ fn mentions(project: &Project, rules: &Rules) -> HashMap<String, Mentions> {
             continue;
         }
         if !variable.uses.is_empty() {
-            exact.insert(name);
+            if !is_provided(name) && !is_settled(variable) {
+                exact.insert(name);
+            }
         } else if !is_consumed(name) {
             loose.insert(name);
             exact.extend(project.stems(name));
         }
     }
     project.mentions(&exact, &loose)
+}
+
+/// Whether every place that uses the variable has an example file above it, so
+/// that no other file can change what is said about it.
+fn is_settled(variable: &Variable) -> bool {
+    let shown: BTreeSet<&str> = variable
+        .definitions
+        .iter()
+        .filter(|defined| defined.audience == Audience::Readers)
+        .map(|defined| &defined.place)
+        .chain(&variable.commented)
+        .map(|place| place.path.rsplit_once('/').map_or("", |(before, _)| before))
+        .collect();
+    let users: BTreeSet<&str> = variable
+        .uses
+        .iter()
+        .map(|found| found.place.path.as_str())
+        .collect();
+    users
+        .into_iter()
+        .all(|user| shown.iter().any(|directory| is_above(directory, user)))
 }
 
 impl Checker<'_> {
@@ -195,7 +221,15 @@ impl Checker<'_> {
             .collect();
         let is_optional = needed.is_empty();
         let relevant = if is_optional { &uses } else { &needed };
-        let findings = self.missing(name, variable, relevant, is_optional);
+        let mut findings = self.missing(name, variable, relevant, is_optional);
+        for finding in findings.iter_mut().filter(|finding| finding.is_certain) {
+            // Compose itself stops at `${NAME:?message}`.
+            finding.is_certain = relevant.iter().any(|found| {
+                found.need >= Need::Strict
+                    && (found.by == By::Compose || self.project.has_list_for(&found.place.path))
+            });
+            report.unlisted += usize::from(!finding.is_certain && !is_provided(name));
+        }
         let assigned = self
             .mentions
             .get(name)

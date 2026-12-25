@@ -9,19 +9,24 @@ A use counts as one of two kinds:
 
 ## When a finding is certain
 
-Only what is certain makes `check` exit with 1. A missing variable is certain when the program stops without it:
+Only what is certain makes `check` exit with 1. A missing variable is certain when an env file that everybody has, such as `.env.example`, is above the code and does not have it, and the program stops without it:
 
 - Reading it fails: `os.environ["KEY"]`, `ENV.fetch("KEY")`, `env::var("KEY").unwrap()`, `env("KEY")` of django-environ, `config("KEY")` of decouple, `getOrThrow("KEY")`, a field without a default in a class of pydantic or in a schema that the environment is checked against.
 - The code stops: `if (!process.env.KEY) throw ...`, `raise "no key" unless ENV["KEY"]`, also inside a function of the project that is called with the name.
-- A Compose file has `${KEY:?message}`.
+- A Compose file has `${KEY:?message}`. This one needs no example file.
 
-It is only possible when one of these holds:
+A project without any such env file never said which variables belong in it. Many libraries are like that: whoever uses them, or a platform, sets what they read. There, what is missing is only possible, and `check` says how many variables that is about. `envstray example` makes the list.
+
+It is also only possible when one of these holds:
 
 - The code takes the value as it is: `connect(process.env.KEY)`. Whether it can do without is decided further on.
 - The place is in a branch, in a `try`, or behind `||` and the like, so it does not always run.
 - Other code of the program tests whether the variable is there, or was given a value for the field.
 - The error says that a feature is disabled, unavailable or forbidden.
+- A function in Go returns an error. Its caller decides whether to stop, unlike with `log.Fatal` and `panic`.
 - The name says that the variable is a choice, such as `SKIP_TESTS` and `CONFIRM`.
+- The function has left before in another mode: `if (mode !== "s3") return`, or a `return` that depends on another variable.
+- More than ten variables of one file would be certain through the same kind of thing, a library, a class or a function of the project. A program that runs does not miss that many, so more likely it was not understood.
 - Only a script, a task or a workflow uses it. Who runs it gives the variable.
 
 A duplicate is certain when the two values differ, in a file that everybody has. That nothing uses a variable is never certain.
@@ -761,7 +766,7 @@ An entry in an env file, in an example file, in a Compose file or in a workflow 
 
 Two kinds of definitions do not count, and are shown behind the finding:
 
-- An env file that git ignores, such as `.env`. Nobody else has it, so the result is the same on every machine. Without git, `.env` and the files with `local`, `test` or `ci` in their name are taken for private.
+- An env file that git ignores, such as `.env`. Nobody else has it, so the result is the same on every machine. An example file such as `.env.example` counts also when a rule such as `.env*` covers it. Without git, `.env` and the files with `local`, `test` or `ci` in their name are taken for private.
 - In a monorepo, an env file of another program. A directory with a manifest such as `package.json` is a program when it has an env file or a Dockerfile, or is in `apps`, `services` or `servers`.
 
 Variables that the system, the shell, git, a runner or a hosting platform sets, such as `HOME`, `CI`, `GITHUB_SHA` and `RENDER_GIT_COMMIT`, need no definition. The name of the platform alone is not enough: `RENDER_TOKEN` is one of yours. With `--verbose`, `check` tells which variables it left out for such a reason.

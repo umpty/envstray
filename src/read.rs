@@ -115,6 +115,8 @@ pub struct Facts {
     pub(crate) helpers: Vec<Helper>,
     pub(crate) calls: Vec<Call>,
     pub(crate) classes: Vec<Class>,
+    /// Whether a library is given defaults that are not in this file.
+    pub(crate) has_other_defaults: bool,
     /// Classes that are made with a value for a field, or `*` for any field.
     pub(crate) given: Vec<(String, String)>,
     /// What a schema for the whole environment says about a name.

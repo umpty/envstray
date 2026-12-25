@@ -53,8 +53,13 @@ impl Tree {
         run.findings(|_| true)
     }
 
-    /// The same for what is certain, after a look at the exit code.
+    /// The same for what is certain, after a look at the exit code. The project
+    /// gets an example file when it has none, because nothing is certainly missing
+    /// without one.
     pub(crate) fn certain(&self, arguments: &[&str]) -> Vec<String> {
+        if !self.path(".env.example").exists() {
+            self.write(".env.example", b"LISTED_NAME=\n");
+        }
         let run = self.run(&[&["check", "--json"], arguments].concat());
         let found = run.findings(|finding| finding["certain"] == true);
         assert_eq!(run.code, Some(i32::from(!found.is_empty())), "{run:?}");

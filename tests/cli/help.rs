@@ -81,7 +81,7 @@ fn a_closed_pipe_is_the_end_of_output() {
         .collect();
     let code = code.concat();
     let strict = "import os\nos.environ['B_KEY']\n";
-    let tree = Tree::new(&[("a.js", &code), ("b.py", strict)]);
+    let tree = Tree::new(&[("a.js", &code), ("b.py", strict), (".env.example", "")]);
     for (arguments, expected) in [(["check", "--json"], 1), (["list", "--json"], 0)] {
         let mut command = tree.command(&arguments);
         let mut child = command

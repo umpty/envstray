@@ -36,6 +36,11 @@ const READS: &[(&str, &str, bool)] = &[
     ("a.py", "import os\nif on:\n    f(os.environ['KEY'])", false),
     (
         "a.py",
+        "import os\nwith suppress(KeyError):\n    f(os.environ['KEY'])",
+        false,
+    ),
+    (
+        "a.py",
         "import os\ntry:\n    f(os.environ['KEY'])\nexcept KeyError:\n    pass",
         false,
     ),
@@ -146,6 +151,11 @@ const READS: &[(&str, &str, bool)] = &[
     ),
     (
         "a.ts",
+        "function a() {\n  if (cached) return cached\n  const key = process.env.KEY\n  if (!key) throw new Error('no key')\n}",
+        true,
+    ),
+    (
+        "a.ts",
         "function a() {\n  if (cached) { return cached }\n  const key = process.env.KEY\n  if (!key) { throw new Error('no key') }\n}",
         true,
     ),
@@ -176,6 +186,41 @@ const READS: &[(&str, &str, bool)] = &[
     ),
     ("a.ts", "createEnv({ server: { KEY: z.string() } })", true),
     ("a.ts", "createEnv({ server: { KEY: ownSchema } })", false),
+    (
+        "a.go",
+        "package a\nfunc a() error { if os.Getenv(\"KEY\") == \"\" { return errors.New(\"no key\") }; return nil }",
+        false,
+    ),
+    (
+        "a.go",
+        "package a\ntype a struct { Key string `env:\"KEY,required\"` }",
+        true,
+    ),
+    (
+        "a.ts",
+        "createEnv({ server: { KEY: z.preprocess((a) => !a, z.boolean()) } })",
+        false,
+    ),
+    (
+        "a.ts",
+        "f({ validationSchema: z.object({ KEY: z.string(), B_KEY: z.string(), C_KEY: z.string() }) })",
+        false,
+    ),
+    (
+        "a.ts",
+        "const key = process.env.KEY\nif (!isNil(key)) { throw new Error('old') }",
+        false,
+    ),
+    (
+        "a.ts",
+        "const key = process.env.KEY\nif (isNil(key)) { throw new Error('no key') }",
+        true,
+    ),
+    (
+        "a.ts",
+        "function a(key) {\n  if (!key) key = process.env.KEY;\n  if (!key) { throw new Error('no key') }\n}",
+        false,
+    ),
     (
         "a.py",
         "import os\na = (\n    Path(os.environ['KEY'])\n    if on\n    else 1\n)",
@@ -270,7 +315,10 @@ fn a_fallback_in_another_file_makes_it_possible() {
         ("b.rb", "f if ENV['API_KEY'].present?\n"),
     ]);
     assert_eq!(tree.certain(&[]), [""; 0]);
-    assert_eq!(tree.findings(&[]), ["undefined API_KEY"]);
+    assert_eq!(
+        tree.findings(&["--only", "undefined"]),
+        ["undefined API_KEY"]
+    );
     // A name that says that it is a choice is one, whatever stops without it.
     let tree = Tree::new(&[("a.rb", "abort 'say yes' unless ENV['CONFIRM']\n")]);
     assert_eq!(tree.certain(&[]), [""; 0]);
@@ -316,6 +364,11 @@ fn a_duplicate_is_certain_when_it_contradicts() {
         (
             ".env.example",
             "PORT=1\nPORT=1 # the same\n".to_owned(),
+            false,
+        ),
+        (
+            ".env.example",
+            "PORT=$HOST\nPORT=${PORT/a/b}\n".to_owned(),
             false,
         ),
         (".env.example", "PORT=\nPORT=\n".to_owned(), false),
@@ -393,6 +446,14 @@ fn only_an_assignment_in_a_configuration_defines() {
         ("Makefile", "run:\n\techo $(TABLE_NAME)\n", false),
         ("Dockerfile", "ENV TABLE_NAME 1\n", true),
         ("Dockerfile", "ARG TABLE_NAME\n", true),
+        (
+            "Dockerfile",
+            "ENV A=1 \\\n  TABLE_NAME=/data/a \\\n  B=\n",
+            true,
+        ),
+        ("Dockerfile", "ENV A=1 \\\n  TABLE_NAME= \\\n  B=1\n", true),
+        ("a.ini", "TABLE_NAME=\n", false),
+        ("a.ini", "a=TABLE_NAME://b\n", false),
         ("Dockerfile", "RUN echo $TABLE_NAME\n", false),
         ("k8s/app.yaml", "- name: TABLE_NAME\n  value: a\n", true),
         ("k8s/app.yaml", "data:\n  TABLE_NAME: a\n", true),
@@ -594,6 +655,46 @@ fn many_through_one_class_are_not_certain() {
 }
 
 #[test]
+fn a_name_in_a_constant_is_set_as_well() {
+    let read = "import os\nfrom names import NAME\nos.environ[NAME]\n";
+    for (path, code) in [
+        ("b.py", "import os\nos.environ.setdefault(NAME, '1')\n"),
+        ("b.py", "import os\nos.environ[names.NAME] = '1'\n"),
+    ] {
+        let tree = Tree::new(&[
+            ("names.py", "NAME = 'API_KEY'\n"),
+            ("a.py", read),
+            (path, code),
+        ]);
+        assert_eq!(tree.findings(&[]), [""; 0], "{code}");
+    }
+    for (path, code) in [
+        (
+            "a.ts",
+            "const NAME = 'API_KEY'\nprocess.env[NAME] = '1'\nf(process.env.API_KEY)\n",
+        ),
+        (
+            "a.rb",
+            "NAME = 'API_KEY'\nENV[NAME] = '1'\nENV.fetch(NAME)\n",
+        ),
+        (
+            "a.rs",
+            "const NAME: &str = \"API_KEY\";\nfn a() { env::set_var(NAME, \"1\"); env::var(NAME).unwrap(); }\n",
+        ),
+    ] {
+        assert_eq!(Tree::new(&[(path, code)]).findings(&[]), [""; 0], "{code}");
+    }
+}
+
+#[test]
+fn a_function_with_the_name_of_a_known_one_changes_nothing() {
+    let own = "package a\nfunc Getenv(name string) string { v := os.Getenv(name); if v == \"\" { log.Fatal(name) }; return v }\n";
+    let code = "package b\nfunc b() error { if on { if os.Getenv(\"API_KEY\") == \"\" { return fmt.Errorf(\"no key\") } }; return nil }\n";
+    let tree = Tree::new(&[("a.go", own), ("b.go", code)]);
+    assert_eq!(tree.certain(&[]), [""; 0]);
+}
+
+#[test]
 fn what_only_looks_like_a_variable_is_left_alone() {
     let helper = "import os\ndef maybe(name, default=None):\n    if name in os.environ:\n        return os.environ[name]\n    return default\nmaybe('API_KEY')\n";
     let library = "import environ\nenv = environ.FileAwareEnv(API_KEY=(str, ''))\nenv('API_KEY')\n";
@@ -617,5 +718,56 @@ fn what_only_looks_like_a_variable_is_left_alone() {
             [""; 0],
             "{content}"
         );
+    }
+}
+
+#[test]
+fn nothing_is_certainly_missing_without_a_list() {
+    let code = "import os\nos.environ['API_KEY']\n";
+    let note = "envstray: 1 variable would stop the program, but no .env.example lists what it needs. envstray example makes one\n";
+    for (list, is_certain) in [
+        ("other/.env.example", false),
+        (".env", false),
+        (".env.example", true),
+        (".env.production", true),
+    ] {
+        let tree = Tree::new(&[("app/a.py", code), (list, "OTHER=1\n")]);
+        let run = tree.run(&["check", "--only", "undefined"]);
+        assert_eq!(run.code, Some(i32::from(is_certain)), "{list}");
+        assert_eq!(
+            run.stderr.ends_with(note),
+            !is_certain,
+            "{list} {}",
+            run.stderr
+        );
+        assert_eq!(tree.run(&["check", "--strict"]).code, Some(1));
+    }
+    // Compose needs no list to stop.
+    let compose = "services:\n  a:\n    image: a:${KEY:?no key}\n";
+    let tree = Tree::new(&[("compose.yaml", compose)]);
+    assert_eq!(tree.run(&["check"]).code, Some(1));
+    // The file that is made is a list, so whatever is new in the code is certain.
+    let tree = Tree::new(&[("a.py", code)]);
+    tree.run(&["example"]);
+    assert_eq!(tree.run(&["check"]).code, Some(0));
+    tree.write("b.py", b"import os\nos.environ['NEW_KEY']\n");
+    assert_eq!(tree.run(&["check"]).code, Some(1));
+}
+
+#[test]
+fn an_example_counts_although_a_rule_of_git_covers_it() {
+    let code = "import os\nos.environ['API_KEY']\n";
+    for (list, expected) in [
+        (".env.example", None),
+        (".env", Some("undefined API_KEY")),
+        (".env.production", Some("undefined API_KEY")),
+    ] {
+        let tree = Tree::new(&[
+            (".gitignore", ".env*\n"),
+            ("a.py", code),
+            (list, "API_KEY=1\n"),
+        ]);
+        let found = tree.findings(&["--only", "undefined"]);
+        assert_eq!(found, Vec::from_iter(expected), "{list}");
     }
 }

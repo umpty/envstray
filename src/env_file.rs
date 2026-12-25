@@ -104,7 +104,8 @@ pub fn parse(source: &Source) -> EnvFile {
                 name: name.to_owned(),
                 line,
                 is_doubtful: doubt.is_lasting || is_after || looks_encoded,
-                is_changed: before.is_some_and(|before| before != plain),
+                is_changed: before.is_some_and(|before| before != plain)
+                    && !used_names(plain).any(|(_, used)| used == name),
             });
             if value.is_open {
                 file.open.push(line);
