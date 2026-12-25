@@ -3,12 +3,15 @@
 //! The loaders do not agree on this format. This reader follows what most of
 //! them do, which `docs/env-files.md` shows. It keeps names and line numbers
 //! only: a value never leaves this module, and neither does the text of a line
-//! that it does not understand, because that may be a part of a value.
+//! that it does not understand, because that may be a part of a value. A part of
+//! a value can also look like a name. [`EnvFile::used`] and the entries that are
+//! doubtful may be that, so nobody may see them unless another file has the name.
 
 use crate::read::is_name;
 use crate::source::Source;
 
-/// Begins the last line of a key in text form.
+/// Begin the first and the last line of a key in text form.
+const BEGIN: &str = "-----BEGIN ";
 const END: &str = "-----END ";
 
 /// What a file says about names.
@@ -18,7 +21,8 @@ pub struct EnvFile {
     pub entries: Vec<Entry>,
     /// Names in a line such as `# NAME=value`.
     pub commented: Vec<Entry>,
-    /// Names used in values, as in `URL=http://$HOST`.
+    /// What follows a `$` in values, as in `URL=http://$HOST`. In a password it
+    /// is a part of the password.
     pub used: Vec<Entry>,
     /// Lines that are neither an assignment nor a comment.
     pub unclear: Vec<u32>,
@@ -31,11 +35,23 @@ pub struct EnvFile {
 pub struct Entry {
     pub name: String,
     pub line: u32,
+    /// Whether it may be a part of a value instead of a name.
+    pub is_doubtful: bool,
+}
+
+/// How far the next lines can be trusted to be lines of their own.
+#[derive(Debug, Default)]
+struct Doubt {
+    /// Something above was opened and never closed, so all of it may be a value.
+    is_lasting: bool,
+    /// The line above goes on, or is none that can be understood.
+    is_next: bool,
 }
 
 /// Reads the names in an env file.
 pub fn parse(source: &Source) -> EnvFile {
     let mut file = EnvFile::default();
+    let mut doubt = Doubt::default();
     let text = source.text();
     let last_end = text.rfind(END).unwrap_or_default();
     let mut at = 0;
@@ -44,6 +60,11 @@ pub fn parse(source: &Source) -> EnvFile {
         let line = source.line(at);
         let mut next = end;
         let content = text[at..end].trim();
+        if content.is_empty() {
+            at = end + 1;
+            continue;
+        }
+        let is_after = std::mem::take(&mut doubt.is_next);
         if let Some(comment) = content.strip_prefix('#') {
             let comment = comment.trim_start_matches('#').trim_start();
             if let Some((name, _)) = assignment(comment)
@@ -52,42 +73,56 @@ pub fn parse(source: &Source) -> EnvFile {
                 file.commented.push(Entry {
                     name: name.to_owned(),
                     line,
+                    is_doubtful: false,
                 });
+            }
+        } else if content.starts_with(BEGIN) {
+            file.unclear.push(line);
+            let last = if at < last_end {
+                text[at..].find(END)
+            } else {
+                None
+            };
+            match last {
+                Some(length) => next = end_of_line(text, at + length),
+                None => doubt.is_lasting = true,
             }
         } else if let Some((name, value)) = assignment(content) {
             let start = value.as_ptr() as usize - text.as_ptr() as usize;
-            let value = Value::read(text, start, end, last_end);
+            let value = Value::read(text, start, end, last_end, doubt.is_lasting);
             next = value.end;
-            let is_after_unclear = file.unclear.last().is_some_and(|last| last + 1 == line);
-            if looks_encoded(name, value.text, is_after_unclear) {
-                file.unclear.push(line);
-            } else {
-                file.entries.push(Entry {
-                    name: name.to_owned(),
-                    line,
-                });
-                if value.is_open {
-                    file.open.push(line);
-                }
-                if value.is_expanded {
-                    file.used
-                        .extend(used_names(value.text).map(|(at, name)| Entry {
-                            name: name.to_owned(),
-                            line: source.line(start + at),
-                        }));
-                }
+            let looks_encoded = looks_encoded(name, value.text);
+            file.entries.push(Entry {
+                name: name.to_owned(),
+                line,
+                is_doubtful: doubt.is_lasting || is_after || looks_encoded,
+            });
+            if value.is_open {
+                file.open.push(line);
             }
-        } else if !content.is_empty() {
+            if value.is_expanded {
+                file.used
+                    .extend(used_names(value.text).map(|(at, name)| Entry {
+                        name: name.to_owned(),
+                        line: source.line(start + at),
+                        is_doubtful: true,
+                    }));
+            }
+            doubt.is_lasting |= value.is_open || value.is_unfinished;
+            doubt.is_next = value.text.ends_with('\\') || is_after && looks_encoded;
+        } else {
             let name = content.strip_prefix("export ").unwrap_or(content).trim();
             // `NAME` alone passes a variable on, in Docker and Compose.
             if crate::read::is_loud_name(name) && name.contains('_') {
                 file.commented.push(Entry {
                     name: name.to_owned(),
                     line,
+                    is_doubtful: false,
                 });
             } else {
                 file.unclear.push(line);
             }
+            doubt.is_next = true;
         }
         at = next + 1;
     }
@@ -133,10 +168,20 @@ struct Value<'a> {
     end: usize,
     is_expanded: bool,
     is_open: bool,
+    /// Whether the lines that follow may belong to it, without a quote that
+    /// says so.
+    is_unfinished: bool,
 }
 
 impl<'a> Value<'a> {
-    fn read(text: &'a str, start: usize, end_of_first: usize, last_end: usize) -> Self {
+    /// `is_doubted` tells that an end was already searched for and not found.
+    fn read(
+        text: &'a str,
+        start: usize,
+        end_of_first: usize,
+        last_end: usize,
+        is_doubted: bool,
+    ) -> Self {
         let blank = text[start..end_of_first]
             .bytes()
             .take_while(|byte| matches!(byte, b' ' | b'\t'))
@@ -151,32 +196,79 @@ impl<'a> Value<'a> {
                 continue;
             };
             let after = start + quote.len() + length + quote.len();
+            let end = end_of_line(text, after);
+            let rest = text[after..end].trim_start();
+            // Text after the last quote of several lines: it was another quote.
+            let is_mixed_up = content[..length].contains(['\n', '\r'])
+                && !(rest.is_empty() || rest.starts_with('#'));
             return Self {
                 text: &content[..length],
-                end: end_of_line(text, after),
+                end,
                 is_expanded: quote.starts_with('"'),
                 is_open: false,
+                is_unfinished: is_mixed_up,
             };
         }
         let line = &text[start..end_of_first.max(start)];
-        if line.starts_with("-----BEGIN ")
-            && start < last_end
-            && let Some(length) = rest.find(END)
-        {
-            // A key without quotes. Its lines can look like assignments.
-            return Self {
-                text: "",
-                end: end_of_line(text, start + length),
-                is_expanded: false,
-                is_open: false,
-            };
-        }
-        Self {
+        let value = Self {
             text: line,
             end: end_of_first,
             is_expanded: true,
             is_open: line.starts_with(['"', '\'']),
+            is_unfinished: line.contains("<<"),
+        };
+        // A key or a document without quotes. Its lines can look like
+        // assignments.
+        let end = if line.starts_with(BEGIN) {
+            if start < last_end {
+                rest.find(END)
+            } else {
+                None
+            }
+        } else if line.starts_with(['{', '[', '(', '$', '`']) && !is_closed(line) {
+            if is_doubted {
+                None
+            } else {
+                closing_bracket(rest)
+            }
+        } else {
+            return value;
+        };
+        match end {
+            Some(length) => Self {
+                text: "",
+                end: end_of_line(text, start + length),
+                ..value
+            },
+            None => Self {
+                is_unfinished: true,
+                ..value
+            },
         }
+    }
+}
+
+/// Whether as many brackets are closed as were opened.
+fn is_closed(line: &str) -> bool {
+    line.bytes().map(change_of_depth).sum::<isize>() <= 0
+        && line.bytes().filter(|byte| *byte == b'`').count() % 2 == 0
+}
+
+/// Where the bracket that `text` begins with is closed again.
+fn closing_bracket(text: &str) -> Option<usize> {
+    let mut depth = 0;
+    text.bytes().position(|byte| {
+        let change = change_of_depth(byte);
+        depth += change;
+        change < 0 && depth <= 0
+    })
+}
+
+fn change_of_depth(byte: u8) -> isize {
+    match byte {
+        b'{' | b'[' | b'(' => 1,
+        b'}' | b']' | b')' => -1,
+        _ => 0,
     }
 }
 
@@ -200,20 +292,25 @@ fn closing(content: &str, quote: &str) -> Option<usize> {
     None
 }
 
-/// Whether a line is rather the end of encoded data, which is padded with `=`,
-/// than an assignment. Its beginning would then be a part of a secret.
-fn looks_encoded(name: &str, value: &str, is_after_unclear: bool) -> bool {
-    const SHORTEST: usize = 8;
-    let value = value.trim();
-    let count = |test: fn(&u8) -> bool| name.as_bytes().iter().filter(|byte| test(byte)).count();
-    let (small, digits) = (count(u8::is_ascii_lowercase), count(u8::is_ascii_digit));
-    let capitals = count(u8::is_ascii_uppercase);
-    if !value.is_empty() && value != "=" || small == 0 || name.contains('_') {
-        return false;
+/// Whether a line may be the end of encoded data, which is padded with `=`,
+/// instead of an assignment. Its beginning would then be a part of a secret.
+fn looks_encoded(name: &str, value: &str) -> bool {
+    /// Encoded data comes in blocks of at least so many letters.
+    const BLOCK: usize = 8;
+    match value.trim() {
+        "" => {}
+        "=" => return true,
+        _ => return false,
     }
-    // Words have few capitals and digits, and encoded data has many.
-    let is_random = name.len() >= SHORTEST && 3 * (capitals + digits) > name.len();
-    value == "=" || is_random || is_after_unclear && capitals + digits > 0
+    let has = |test: fn(&u8) -> bool| name.as_bytes().iter().any(test);
+    let is_mixed = has(u8::is_ascii_lowercase) && has(u8::is_ascii_uppercase);
+    let mut parts = name.split(['_', '-', '.']);
+    let is_word = |part: &str| {
+        let letters = part.trim_end_matches(|last: char| last.is_ascii_digit());
+        part.len() < BLOCK / 2 || !letters.bytes().any(|byte| byte.is_ascii_digit())
+    };
+    let is_name = !is_mixed && parts.all(is_word);
+    !is_name || name.len() >= BLOCK && !name.contains('_')
 }
 
 /// The names after a `$` in a value.
@@ -311,19 +408,48 @@ mod tests {
     }
 
     #[test]
-    fn encoded_lines_are_no_names() {
+    fn encoded_lines_may_be_no_names() {
         for (name, value, expected) in [
             ("ijkl", "=", true),
             ("QmFzZTY0IGRhdGE", "", true),
-            ("MIIEvQIBADANBgkqhkiG9w0BAQEFAASC", "", true),
+            ("JBSWY3DPEHPK3PXP", "", true),
+            ("ORSXGZDFMZTWQ", "", true),
+            ("aB3_x9Zk-Q", "", true),
+            ("nextAuthSecret", "", true),
             ("DATABASE_URL", "", false),
-            ("nextAuthSecret", "", false),
-            ("apiKey", "", false),
+            ("S3_KEY", "", false),
+            ("OAUTH2_ID", "", false),
+            ("TOKEN", "", false),
+            ("api_key", "", false),
             ("QmFzZTY0IGRhdGE", "value", false),
         ] {
-            assert_eq!(looks_encoded(name, value, false), expected, "{name}");
+            assert_eq!(looks_encoded(name, value), expected, "{name}");
         }
-        assert!(looks_encoded("dGE", "", true));
+    }
+
+    #[test]
+    fn lines_that_may_belong_to_a_value_are_doubtful() {
+        for (text, expected) in [
+            ("A=1\nB=2\n", &[][..]),
+            ("A=\"one\nB=2\nC=3\n", &["B:2", "C:3"]),
+            ("A=\"x\ny\" z\"\nB=2\n", &["B:3"]),
+            ("A=x\\\nB=2\nC=3\n", &["B:2"]),
+            ("what is this\nB=2\nC=3\n", &["B:2"]),
+            ("what is this\r\n\r\nB=2\r\nC=3\r\n", &["B:3"]),
+            ("A=$(cat <<E\nB=2\nE\n)\nC=3\n", &["C:5"]),
+            ("A={\n\"b\": 1,\nC=1\n}\nD=1\n", &[]),
+            ("A={\nB=1\nC=1\n", &["B:2", "C:3"]),
+            ("A=${B:-1}\nC=[1]\nD=(\nE=1\n)\nF=1\n", &[]),
+            ("-----BEGIN X-----\nB=\n-----END X-----\nC=1\n", &[]),
+            ("-----BEGIN X-----\nB=\nC=1\n", &["B:2", "C:3"]),
+        ] {
+            let entries = parse(&Source::new(text.as_bytes())).entries.into_iter();
+            let doubtful: Vec<String> = entries
+                .filter(|entry| entry.is_doubtful)
+                .map(|entry| format!("{}:{}", entry.name, entry.line))
+                .collect();
+            assert_eq!(doubtful, expected, "{text:?}");
+        }
     }
 
     proptest! {

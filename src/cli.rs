@@ -303,7 +303,7 @@ impl Selection {
         };
         project.problems.iter().for_each(complain);
         for note in &project.notes {
-            let is_worth_it = !matches!(note, Note::Computed(..));
+            let is_worth_it = !matches!(note, Note::Computed(..) | Note::Data(..));
             if self.verbose || (is_worth_it && !self.quiet) {
                 complain(note);
             }

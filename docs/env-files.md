@@ -20,12 +20,14 @@ Envstray needs the names and their lines. Where the loaders differ it follows mo
 | `NA-ME=value` | dotenv for Node, Node and python-dotenv | Reads it |
 | `NA ME=value` | godotenv and Node | Does not read it, and says so |
 | `NAME=1` twice | Nine take the last one | Reported as a duplicate |
-| `NAME=${OTHER}` | Seven put in the value of `OTHER` | `OTHER` counts as used |
+| `NAME=${OTHER}`, `NAME=a$OTHER` | Seven put in the value of `OTHER` | `OTHER` counts as used when another place has that name. Otherwise it is not shown, because in a password it is a part of the password |
 | `# NAME=value` | A comment | In an example file: `NAME` is documented and optional |
 | `\r\n` at the end of a line | All but django-environ also read it inside quotes | Reads it |
 | A byte order mark at the start | Half of them read the first name | Reads it |
 
-A private key that is written over several lines without quotes gives wrong names in most loaders, such as a piece of the key. Envstray skips the lines between `-----BEGIN` and `-----END`, and it never takes a line that looks like the end of encoded data for a name.
+A private key that is written over several lines without quotes gives wrong names in most loaders, such as a piece of the key. Envstray skips the lines between `-----BEGIN` and `-----END`, and those of a value that begins with a bracket.
+
+Some lines look like an assignment and may be a part of a value: `JBSWY3DPEHPK3PXP=` at the end of encoded data, everything after a quote that is never closed, the line after one that is neither an assignment nor a comment, and the line after a `\`. Such a name counts when the code or another file has it too. Otherwise only the line number is told, with `--verbose`.
 
 A line that it does not understand is reported by its number, never by its text.
 

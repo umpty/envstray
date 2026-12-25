@@ -4,7 +4,7 @@
 //! files, Docker Compose files and CI workflows define.
 //!
 //! [`project::Project`] reads a directory, [`check::check`] decides what is
-//! wrong, and only [`cli`] prints. No type in here holds the value of a
+//! wrong, and only [`cli`] prints. No public type holds the value of a
 //! variable, so none can be shown by mistake.
 
 pub mod check;

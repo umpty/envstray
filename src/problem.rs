@@ -32,6 +32,10 @@ pub enum Note {
     NotYaml(PathBuf, u32),
     /// A line of an env file that is no assignment.
     Unclear(PathBuf, u32),
+    /// A line of an env file that may be a part of a value.
+    Data(PathBuf, u32),
+    /// A `$` in a value of a Compose file, and nothing that it can stand for.
+    Dollar(PathBuf, u32),
     /// A value in an env file that begins with a quote and never ends.
     OpenQuote(PathBuf, u32),
     /// Code reads a variable whose name is not in the code.
@@ -50,6 +54,20 @@ impl Display for Note {
                 write!(
                     out,
                     "{}:{line}: neither NAME=value nor a comment",
+                    show(path)
+                )
+            }
+            Self::Data(path, line) => {
+                write!(
+                    out,
+                    "{}:{line}: may be a part of a value, left out",
+                    show(path)
+                )
+            }
+            Self::Dollar(path, line) => {
+                write!(
+                    out,
+                    "{}:{line}: a $ before a name that nothing defines, write $$ for a dollar sign",
                     show(path)
                 )
             }

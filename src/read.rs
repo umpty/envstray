@@ -83,6 +83,9 @@ pub(crate) struct Field {
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Facts {
     pub reads: Vec<Read>,
+    /// What looks like a read in the value of a variable, and may be a part of a
+    /// password. Nobody may see it unless another file has the name.
+    pub in_values: Vec<Read>,
     pub sets: Vec<Set>,
     /// Lines that read a variable whose name is only known when the code runs.
     pub computed: Vec<u32>,

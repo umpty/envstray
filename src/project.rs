@@ -102,6 +102,13 @@ pub struct Project {
     pub problems: Vec<Problem>,
 }
 
+/// What looks like a name and may be a part of a value.
+#[derive(Debug)]
+enum Doubtful {
+    Defined(String, Defined),
+    Used(String, Use),
+}
+
 impl Project {
     /// Reads every file below `root`.
     pub fn read(root: &Path, exclude: &[Pattern], threads: NonZeroUsize) -> Result<Self, Problem> {
@@ -187,6 +194,7 @@ impl Project {
             apply_laravel(&mut files);
         }
         let foreign = foreign_env_files(&files);
+        let mut doubtful = Vec::new();
         for file in &mut files {
             // An env file among the tests belongs to them.
             let is_env = matches!(file.kind, Kind::Env | Kind::Example);
@@ -201,11 +209,42 @@ impl Project {
             let path = PathBuf::from(&file.path);
             self.notes
                 .extend(computed.map(|line| Note::Computed(path.clone(), *line)));
-            self.add(file, foreign.contains(&file.path));
+            self.add(file, foreign.contains(&file.path), &mut doubtful);
+        }
+        self.add_known(doubtful);
+    }
+
+    /// Adds the doubtful names that something else has as well. The others are
+    /// only told by their place.
+    fn add_known(&mut self, doubtful: Vec<Doubtful>) {
+        for found in doubtful {
+            let (name, place) = match &found {
+                Doubtful::Defined(name, defined) => (name, &defined.place),
+                Doubtful::Used(name, used) => (name, &used.place),
+            };
+            let known = self.variables.get_mut(name).filter(|variable| {
+                !variable.uses.is_empty()
+                    || !variable.definitions.is_empty()
+                    || !variable.sets.is_empty()
+            });
+            let path = PathBuf::from(&place.path);
+            match (found, known) {
+                (Doubtful::Defined(_, defined), Some(variable)) => {
+                    variable.definitions.push(defined);
+                }
+                (Doubtful::Used(_, used), Some(variable)) => variable.uses.push(used),
+                (Doubtful::Defined(_, defined), None) => {
+                    self.notes.push(Note::Data(path, defined.place.line));
+                }
+                (Doubtful::Used(_, used), None) if used.by == By::Compose => {
+                    self.notes.push(Note::Dollar(path, used.place.line));
+                }
+                (Doubtful::Used(..), None) => {}
+            }
         }
     }
 
-    fn add(&mut self, file: &FileFacts, is_foreign: bool) {
+    fn add(&mut self, file: &FileFacts, is_foreign: bool, doubtful: &mut Vec<Doubtful>) {
         let place = |line: u32| Place {
             path: file.path.clone(),
             line,
@@ -235,6 +274,14 @@ impl Project {
                 });
             }
         }
+        doubtful.extend(file.facts.in_values.iter().map(|read| {
+            let used = Use {
+                place: place(read.line),
+                need: read.need,
+                by,
+            };
+            Doubtful::Used(read.name.clone(), used)
+        }));
         let origin = match file.kind {
             Kind::Example => Origin::Example,
             Kind::Env => Origin::EnvFile,
@@ -242,24 +289,27 @@ impl Project {
             _ => Origin::Workflow,
         };
         for definition in &file.definitions {
+            let defined = Defined {
+                place: place(definition.line),
+                origin,
+                block: definition.block,
+                is_own: definition.is_own && !is_foreign && !file.is_aside,
+                is_shown: origin == Origin::Example || file.is_shared,
+            };
+            if definition.is_doubtful {
+                doubtful.push(Doubtful::Defined(definition.name.clone(), defined));
+                continue;
+            }
             let variable = self.variables.entry(definition.name.clone()).or_default();
-            let place = place(definition.line);
             // Compose services can share a block of definitions.
             let is_known = definition.block == usize::MAX
                 && variable
                     .definitions
                     .iter()
-                    .any(|known| known.place == place);
-            if is_known {
-                continue;
+                    .any(|known| known.place == defined.place);
+            if !is_known {
+                variable.definitions.push(defined);
             }
-            variable.definitions.push(Defined {
-                place,
-                origin,
-                block: definition.block,
-                is_own: definition.is_own && !is_foreign && !file.is_aside,
-                is_shown: origin == Origin::Example || file.is_shared,
-            });
         }
         if !file.is_aside {
             for set in &file.facts.sets {
