@@ -87,6 +87,7 @@ Out of scope: a project that somebody made to hide a use from the tool. It is a 
 
 - **A fallback anywhere in a file covers the file.** Code that tests a variable in one line and uses it in the next is the most common pattern of all. The price is a use without a test further down that is not reported.
 - **"Unused" asks for more than no use.** The name must not occur in any code or configuration outside comments, because a wrong "unused" makes somebody delete a line that production needs. In Compose files and workflows it is only said about names that look like those of the project itself.
+- **Missing from what.** A variable can only be missing for certain where the project has a list that should have it. On repositories without an env file that everybody has, most of what looked certain was set by a platform, a parent process or whoever uses the library.
 - **Only what is certain fails a build.** A check that fails for what is right is switched off after a week. Most uses do not tell whether the program can do without the variable, so they are shown and do not fail, unless `--strict` asks for it. That nothing uses a variable never fails: no search can be sure of it.
 - **Undefined is decided by what is in the project.** A variable that is set on a server only is reported, and that is meant: somebody has to know about it. The example file is the place to say so.
 - **Private env files are read, and count for nothing.** What only one machine has is missing on the others, so the result is the same with and without the file. It is named behind the finding.

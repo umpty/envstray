@@ -110,6 +110,9 @@ pub struct Project {
     files: Vec<PathBuf>,
     pub variables: BTreeMap<String, Variable>,
     pub(crate) examples: Vec<Example>,
+    /// The directories of env files that everybody has. They list what the code
+    /// below them needs.
+    lists: BTreeSet<String>,
     /// Directories with a manifest, which are projects of their own.
     pub(crate) packages: HashSet<String>,
     /// Those of them that are programs, which get their variables on their own.
@@ -319,6 +322,10 @@ impl Project {
             Doubtful::Used(read.name.clone(), used)
         }));
         self.add_definitions(file, is_foreign, doubtful);
+        if by == By::EnvFile && !file.is_private && !is_foreign {
+            let directory = file.path.rsplit_once('/').map_or("", |(before, _)| before);
+            self.lists.insert(directory.to_owned());
+        }
         if !file.is_aside {
             for set in &file.facts.sets {
                 let variable = self.variables.entry(set.name.clone()).or_default();
@@ -451,6 +458,12 @@ impl Project {
         self.prefixes
             .iter()
             .any(|prefix| prefix.len() > 1 && name.starts_with(prefix.as_str()))
+    }
+
+    /// Whether an env file that everybody has lists what the code at `path` needs.
+    /// Without one, nobody has said that a variable has to be in this project.
+    pub(crate) fn has_list_for(&self, path: &str) -> bool {
+        self.lists.iter().any(|directory| is_above(directory, path))
     }
 
     /// Whether what the file at `definition` defines is there for the code at

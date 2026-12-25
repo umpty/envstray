@@ -676,6 +676,10 @@ impl<'a> Tokens<'a> {
                             | "match"
                     )
             });
+            // `with suppress(KeyError):`
+            let is_branch = is_branch
+                || self.text(*start) == "with"
+                    && (*start..*start + 6).any(|at| self.text(at) == "suppress");
             // `if __name__ == "__main__":` is where a program begins.
             if is_branch && self.text(start + 1) != "__name__" {
                 return true;

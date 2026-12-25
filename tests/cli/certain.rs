@@ -36,6 +36,11 @@ const READS: &[(&str, &str, bool)] = &[
     ("a.py", "import os\nif on:\n    f(os.environ['KEY'])", false),
     (
         "a.py",
+        "import os\nwith suppress(KeyError):\n    f(os.environ['KEY'])",
+        false,
+    ),
+    (
+        "a.py",
         "import os\ntry:\n    f(os.environ['KEY'])\nexcept KeyError:\n    pass",
         false,
     ),
@@ -310,7 +315,10 @@ fn a_fallback_in_another_file_makes_it_possible() {
         ("b.rb", "f if ENV['API_KEY'].present?\n"),
     ]);
     assert_eq!(tree.certain(&[]), [""; 0]);
-    assert_eq!(tree.findings(&[]), ["undefined API_KEY"]);
+    assert_eq!(
+        tree.findings(&["--only", "undefined"]),
+        ["undefined API_KEY"]
+    );
     // A name that says that it is a choice is one, whatever stops without it.
     let tree = Tree::new(&[("a.rb", "abort 'say yes' unless ENV['CONFIRM']\n")]);
     assert_eq!(tree.certain(&[]), [""; 0]);
@@ -711,4 +719,37 @@ fn what_only_looks_like_a_variable_is_left_alone() {
             "{content}"
         );
     }
+}
+
+#[test]
+fn nothing_is_certainly_missing_without_a_list() {
+    let code = "import os\nos.environ['API_KEY']\n";
+    let note = "envstray: 1 variable would stop the program, but no .env.example lists what it needs. envstray example makes one\n";
+    for (list, is_certain) in [
+        ("other/.env.example", false),
+        (".env", false),
+        (".env.example", true),
+        (".env.production", true),
+    ] {
+        let tree = Tree::new(&[("app/a.py", code), (list, "OTHER=1\n")]);
+        let run = tree.run(&["check", "--only", "undefined"]);
+        assert_eq!(run.code, Some(i32::from(is_certain)), "{list}");
+        assert_eq!(
+            run.stderr.ends_with(note),
+            !is_certain,
+            "{list} {}",
+            run.stderr
+        );
+        assert_eq!(tree.run(&["check", "--strict"]).code, Some(1));
+    }
+    // Compose needs no list to stop.
+    let compose = "services:\n  a:\n    image: a:${KEY:?no key}\n";
+    let tree = Tree::new(&[("compose.yaml", compose)]);
+    assert_eq!(tree.run(&["check"]).code, Some(1));
+    // The file that is made is a list, so whatever is new in the code is certain.
+    let tree = Tree::new(&[("a.py", code)]);
+    tree.run(&["example"]);
+    assert_eq!(tree.run(&["check"]).code, Some(0));
+    tree.write("b.py", b"import os\nos.environ['NEW_KEY']\n");
+    assert_eq!(tree.run(&["check"]).code, Some(1));
 }

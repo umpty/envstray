@@ -40,9 +40,11 @@ A variable is reported as:
                 of it was found
   duplicate     one file defines it twice
 
-A finding is certain when reading the variable fails without it, when the code
-or a Compose file stops without it, or when a file gives it two different
-values. Everything else is possible: the code may be able to do without.
+A finding is certain when reading the variable fails without it or the code stops
+without it, and an env file that everybody has, such as .env.example, is above
+that code and does not have it. It is also certain when a Compose file stops
+without the variable, and when a file gives it two different values. Everything
+else is possible: the code may be able to do without.
 
 What only a file that git ignores defines, such as .env, counts as undefined,
 because nobody else has that file.
@@ -378,6 +380,12 @@ fn run_check(options: &Check, is_colored: bool) -> io::Result<u8> {
             complain(&format!(
                 "{} with a fallback left out, --optional shows them",
                 count(result.optional, "variable")
+            ));
+        }
+        if result.unlisted > 0 {
+            complain(&format!(
+                "{} would stop the program, but no .env.example lists what it needs. envstray example makes one",
+                count(result.unlisted, "variable")
             ));
         }
         if options.selection.verbose {

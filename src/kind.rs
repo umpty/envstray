@@ -204,7 +204,7 @@ pub(crate) fn is_aside(path: &str) -> bool {
     let name = name.to_ascii_lowercase();
     let is_test_file = [
         ".test.", ".tests.", ".spec.", ".stories.", ".cy.", ".mock.", "_test.", "_tests.", "_spec.",
-        "_bench.", "_benchmark.", ".fixture.",
+        "_bench.", "_benchmark.", ".bench.", ".fixture.", "test_util",
     ]
     .iter()
     .any(|part| name.contains(part))
