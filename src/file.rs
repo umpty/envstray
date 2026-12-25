@@ -111,6 +111,9 @@ impl FileFacts {
                 read::read(language, source, 0, text.len(), &mut self.facts);
             }
             Kind::Template(language) => {
+                if language == Language::Php {
+                    symfony(source, &mut self.facts);
+                }
                 for (from, to) in code_regions(language, text) {
                     read::read(language, source, from, to, &mut self.facts);
                 }
@@ -194,7 +197,13 @@ impl FileFacts {
 /// Where the code is in a file that is mostly text.
 pub(crate) fn code_regions(language: Language, text: &str) -> Vec<(usize, usize)> {
     let marks: &[(&str, &str)] = if language == Language::Php {
-        &[("<?php", "?>"), ("<?=", "?>"), ("{{", "}}"), ("{!!", "!!}")]
+        &[
+            ("<?php", "?>"),
+            ("<?=", "?>"),
+            ("{{", "}}"),
+            ("{!!", "!!}"),
+            ("@php", "@endphp"),
+        ]
     } else {
         &[("<%", "%>")]
     };

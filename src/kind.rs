@@ -238,6 +238,7 @@ pub(crate) fn is_aside(path: &str) -> bool {
                     | "benchmarks"
                     | "docs"
                     | "doc"
+                    | "behat"
             ) || directory.starts_with("__")
                 || directory.ends_with("-tests")
                 || directory.ends_with("_tests")
@@ -281,7 +282,7 @@ pub(crate) fn is_script(path: &str) -> bool {
         || directories.split('/').any(|directory| {
             matches!(
                 directory,
-                "script" | "scripts" | "bin" | "tools" | "hack" | "ci"
+                "script" | "scripts" | "bin" | "tools" | "hack" | "ci" | "fastlane"
             ) || directory.starts_with('.')
         })
 }

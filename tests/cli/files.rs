@@ -33,6 +33,12 @@ fn code_between_marks_is_read() {
             "it's {{ env('A_KEY') }} env('B_KEY')",
             "A_KEY",
         ),
+        ("a.blade.php", "@php $a = env('A_KEY'); @endphp", "A_KEY"),
+        (
+            "services.php",
+            "<?php $a->set('b', '%env(bool:A_KEY)%');",
+            "A_KEY",
+        ),
         (
             "a.php",
             "getenv('B_KEY') <?= getenv('A_KEY') ?> getenv('C_KEY')",
@@ -241,6 +247,19 @@ fn a_schema_decides_for_the_whole_project() {
 }
 
 #[test]
+fn a_class_is_a_schema_only_when_it_says_so() {
+    let fields = "ONE_KEY: string; TWO_KEY: string; protected readonly SOME_KEY = SOME_KEY;";
+    for (class, expected) in [
+        (format!("class Settings {{ {fields} }}"), 2),
+        (format!("class List {{ {fields} }}"), 0),
+        (format!("class List {{ @IsString() {fields} }}"), 2),
+    ] {
+        let tree = Tree::new(&[("a.ts", &class)]);
+        assert_eq!(tree.findings(&[]).len(), expected, "{class}");
+    }
+}
+
+#[test]
 fn a_reading_of_a_part_of_the_file_does_not_hide_the_rest() {
     let code = "\
 delete process.env.GONE;
@@ -274,6 +293,11 @@ fn settings_libraries_of_go_and_rust_give_prefixes() {
         (
             "a.js",
             "Object.keys(process.env).filter((name) => name.startsWith('SHOP_'))",
+        ),
+        ("a.js", "f(process.env[`${prefix}_KEY`], \"SHOP\")"),
+        (
+            "a.py",
+            "import os\nos.environ[prefix + '_KEY']\nread('SHOP')\n",
         ),
     ] {
         let tree = Tree::new(&[(path, code), (".env.example", "SHOP_KEY=\nOTHER=\n")]);

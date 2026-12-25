@@ -309,6 +309,13 @@ const CONSUMED_PREFIXES: &[&str] = &[
     "PLAYWRIGHT_",
     "RAILS_INBOUND_",
     "WP_CLI_",
+    "SQLX_",
+    "NX_",
+    "TF_",
+    "IGNITION_",
+    "BLOB_READ_WRITE_TOKEN",
+    "TRIGGER_API_URL",
+    "TRIGGER_SECRET_KEY",
     "LARAVEL_SAIL",
     "LIBRATO_",
 ];

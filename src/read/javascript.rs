@@ -91,6 +91,15 @@ impl<'a> Reader<'a> {
                 self.config_service(index, facts);
             }
             "env" if tokens.text(index.saturating_sub(1)) != "." => self.env_call(index, facts),
+            // `new Option("--key <key>").env("KEY")` of commander
+            "env"
+                if tokens.text(index + 1) == "("
+                    && tokens.partner(index + 1) == Some(index + 3) =>
+            {
+                if let Some(name) = tokens.literal(index + 2).filter(|name| is_loud_name(name)) {
+                    tokens.add_read(facts, name, index, Need::Optional);
+                }
+            }
             "createEnv" | "defineEnvVars" | "validationSchema" => self.has_schema = true,
             _ => {}
         }
@@ -172,7 +181,8 @@ impl<'a> Reader<'a> {
         if start > 0 && tokens.text(start - 1) == "delete" {
             return;
         }
-        let name = tokens.literal(key).or_else(|| {
+        let is_whole = tokens.text(key + 1) == "]";
+        let name = tokens.literal(key).filter(|_| is_whole).or_else(|| {
             let is_property = tokens.text(key - 1) == ".";
             tokens.word(key).filter(|_| is_property)
         });
@@ -425,12 +435,29 @@ impl<'a> Reader<'a> {
         let Some(close) = tokens.partner(open) else {
             return;
         };
+        // Any class can have constants. These have a name or checks that tell.
+        let is_about_settings = tokens.word(index + 1).is_some_and(|name| {
+            let name = name.to_ascii_lowercase();
+            ["env", "config", "setting"]
+                .iter()
+                .any(|part| name.contains(part))
+        }) || (open..close).any(|at| {
+            tokens.text(at) == "@"
+                && tokens
+                    .word(at + 1)
+                    .is_some_and(|word| word.starts_with("Is"))
+        });
+        if !is_about_settings {
+            return;
+        }
         let mut fields = Vec::new();
         let (mut at, mut start) = (open + 1, open + 1);
         while at < close {
             let is_named = matches!(tokens.text(at + 1), ":" | "?" | "!" | "=" | ";")
-                && (matches!(tokens.text(at - 1), "{" | ";" | ")" | "}")
-                    || tokens.is_line_start(at));
+                && (matches!(
+                    tokens.text(at - 1),
+                    "{" | ";" | ")" | "}" | "readonly" | "public" | "static"
+                ) || tokens.is_line_start(at));
             if is_named && let Some(name) = tokens.word(at).filter(|name| is_loud_name(name)) {
                 let mut end = at + 1;
                 while end < close && tokens.text(end) != ";" {

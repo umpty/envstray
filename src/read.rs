@@ -88,6 +88,8 @@ pub struct Facts {
     pub computed: Vec<u32>,
     /// Beginnings of such names, as in `"APP_" + name`.
     pub prefixes: Vec<String>,
+    /// Ends of such names, as in `name + "_KEY"`.
+    pub endings: Vec<String>,
     /// Reads of the variable that a constant names.
     pub(crate) by_constant: Vec<Read>,
     pub(crate) constants: Vec<(String, String)>,

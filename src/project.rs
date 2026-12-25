@@ -94,6 +94,8 @@ pub struct Project {
     pub(crate) packages: HashSet<String>,
     /// Beginnings of names that the code puts together.
     prefixes: BTreeSet<String>,
+    /// Ends of such names.
+    endings: BTreeSet<String>,
     maps_fields: bool,
     pub(crate) is_laravel: bool,
     pub notes: Vec<Note>,
@@ -187,6 +189,7 @@ impl Project {
             }
             self.maps_fields |= file.facts.maps_fields;
             self.prefixes.extend(file.facts.prefixes.drain(..));
+            self.endings.extend(file.facts.endings.drain(..));
             let computed = file.facts.computed.iter();
             let path = PathBuf::from(&file.path);
             self.notes
@@ -297,6 +300,15 @@ impl Project {
             })
             .count()
             >= SEVERAL
+    }
+
+    /// What comes before an end that the code puts behind other words. When the
+    /// code has that word too, it may build the name from them.
+    pub(crate) fn stems<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'a str> {
+        let endings = self.endings.iter();
+        endings
+            .filter_map(move |ending| name.strip_suffix(ending.as_str()))
+            .filter(|stem| stem.len() > 1)
     }
 
     /// Whether the code reads names that begin like this one.
@@ -418,27 +430,36 @@ fn hits(root: &Path, path: &Path, search: &AhoCorasick) -> Vec<Hit> {
         Kind::Template(language) => Some((language, code_regions(language, text))),
         _ => None,
     };
-    let is_code = regions.is_some();
-    let is_live: Box<dyn Fn(usize) -> bool> = match regions {
-        Some((language, regions)) => {
-            let spans = code_spans(language, text, &regions);
-            Box::new(move |at| {
-                let after = spans.partition_point(|(start, _)| *start <= at);
-                after > 0 && spans[after - 1].1 > at
-            })
-        }
-        // An example of a configuration shows most names in comments.
-        None if kind::is_example(&name) => Box::new(|_| true),
-        None => Box::new(|at| {
-            let start = memchr::memrchr(b'\n', &bytes[..at]).map_or(0, |found| found + 1);
-            let line = text[start..at].trim_start();
-            !line.starts_with('#') && !line.starts_with("//") && !line.starts_with("<!--")
-        }),
+    let spans = regions
+        .as_ref()
+        .map(|(language, regions)| code_spans(*language, text, regions));
+    // Around the code in `deployment.yaml.erb` is a configuration.
+    let is_configuration = regions.is_none()
+        || name
+            .strip_suffix(".erb")
+            .is_some_and(|name| kind::of(name, "") == Kind::Other);
+    // An example of a configuration shows most names in comments.
+    let is_example = kind::is_example(&name);
+    let is_in_code = |at: usize| {
+        spans.as_ref().is_some_and(|spans| {
+            let after = spans.partition_point(|(start, _)| *start <= at);
+            after > 0 && spans[after - 1].1 > at
+        })
+    };
+    let is_in_comment = |at: usize| {
+        let start = memchr::memrchr(b'\n', &bytes[..at]).map_or(0, |found| found + 1);
+        let line = text[start..at].trim_start();
+        ["#", "//", "<!--"]
+            .iter()
+            .any(|mark| line.starts_with(mark))
     };
     words
         .into_iter()
-        .filter(|(_, at)| is_live(*at))
-        .map(|(pattern, at)| (pattern, is_code, source.line(at)))
+        .filter_map(|(pattern, at)| {
+            let is_code = is_in_code(at);
+            let is_mentioned = is_code || is_configuration && (is_example || !is_in_comment(at));
+            is_mentioned.then(|| (pattern, is_code, source.line(at)))
+        })
         .collect()
 }
 
@@ -629,7 +650,7 @@ fn apply_schemas(files: &mut [FileFacts]) {
             continue;
         }
         for read in &mut file.facts.reads {
-            if read.need == Need::Plain && declared.get(&read.name) == Some(&Need::Optional) {
+            if declared.get(&read.name) == Some(&Need::Optional) {
                 read.need = Need::Optional;
             }
         }

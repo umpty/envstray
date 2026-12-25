@@ -96,6 +96,12 @@ const isOn = !!process.env.KEY;
 
 const url = process.env.KEY ? "a" : "b";
 
+function start(key = process.env.KEY) { if (key === undefined) return; if (key === "a") throw new Error(); }
+
+switch (process.env.KEY) { default: connect(); }
+
+const isOn = parseBoolean(process.env.KEY);
+
 const { KEY = "none" } = process.env;
 
 const key = process.env.KEY;
@@ -111,6 +117,8 @@ function setting(name: string, fallback?: string) { return process.env[name] ?? 
 connect(setting("KEY", "none"));
 
 configService.get("KEY", "none");
+
+program.addOption(new Option("--key <key>").env("KEY"));
 
 class Settings { @IsString() ONE: string; TWO: string; KEY: string = "none"; }
 new Settings(process.env);
@@ -128,7 +136,7 @@ spawn("run", { env: { ...process.env, KEY: "1" } });
 
 In `.html` files `%VITE_KEY%`, `%REACT_APP_KEY%` and `%PUBLIC_KEY%` count as a use.
 
-An object with at least three keys that are all in capitals, inside `z.object`, `Joi.object` or a similar call, is taken for a schema of the environment, also when it is checked in another file. So is a class with at least three fields in capitals, as NestJS projects have. A name that a schema makes optional is optional for all of the JavaScript.
+An object with at least three keys that are all in capitals, inside `z.object`, `Joi.object` or a similar call, is taken for a schema of the environment, also when it is checked in another file. So is a class with at least three fields in capitals when its name has `Env`, `Config` or `Settings` in it or its fields have checks such as `@IsString()`. A name that a schema makes optional is optional for all of the JavaScript.
 
 A file with a line of more than 5000 characters is taken for the output of a bundler. It counts as a mention of a name, not as a use.
 
@@ -310,6 +318,9 @@ if key := os.Getenv("KEY"); key != "" { connect(key) }
 
 key := cmp.Or(os.Getenv("KEY"), "none")
 
+key := os.Getenv("KEY")
+switch key { default: connect() }
+
 key, ok := os.LookupEnv("KEY")
 
 func setting(name, fallback string) string { return os.Getenv(name) + fallback }
@@ -378,6 +389,10 @@ if let Ok(key) = env::var("KEY") { connect(key) }
 
 let key = option_env!("KEY");
 
+fn find() -> Option<String> { let key = env::var("KEY").ok()?; Some(key) }
+
+fn find() -> Option<OsString> { Some(env::var_os("KEY")?) }
+
 struct Args { #[arg(env = "KEY", default_value = "none")] key: String }
 
 struct Args { #[arg(env = "KEY")] key: Option<String> }
@@ -398,7 +413,7 @@ println!("cargo:rustc-env=KEY={value}");
 
 ## PHP
 
-Files ending in `.php`, `.phtml` and `.inc`, Blade templates, and scripts that start with `#!` and run in PHP. In the configuration of Symfony, `%env(KEY)%` and `%env(int:KEY)%`.
+Files ending in `.php`, `.phtml` and `.inc`, Blade templates, and scripts that start with `#!` and run in PHP. In the configuration of Symfony, `%env(KEY)%` and `%env(int:KEY)%`. In a Blade template, the code between `{{` and `}}`, `{!!` and `!!}`, and `@php` and `@endphp`.
 
 Needed:
 
@@ -431,6 +446,8 @@ With a fallback:
 <?php connect($_ENV['KEY'] ?? 'none');
 
 <?php if (isset($_ENV['KEY'])) { connect($_ENV['KEY']); }
+
+<?php if ($key = getenv('KEY')) { connect($key); }
 
 <?php connect($_SERVER['KEY']);
 ```
@@ -483,6 +500,8 @@ connect(ENV["KEY"]) if ENV["KEY"]
 connect(ENV["KEY"].presence)
 
 connect if ENV.key?("KEY")
+
+connect(key) if (key = ENV["KEY"]).present?
 
 ENV.values_at("KEY", "OTHER")
 ```
@@ -654,7 +673,7 @@ jobs:
 
 ## What is not recognized
 
-- A name that is put together when the code runs, as in `process.env["APP_" + name]`. The place is listed with `--verbose`, and every variable that begins with `APP_` counts as used.
+- A name that is put together when the code runs, as in `process.env["APP_" + name]`. The place is listed with `--verbose`, and every variable that begins with `APP_` counts as used. So does `SHOP_KEY` when the code has `prefix + "_KEY"` and, anywhere, `"SHOP"`.
 - A default that is applied in another function than the one that reads the variable, as in `parse(os.Getenv("KEY"))`. The use counts as needed.
 - Names in small letters are listed but never reported as undefined: bundlers put their own into `process.env`.
 - Other languages, such as Java, C# and Elixir. Their files are searched for the names of defined variables, so nothing that they use is reported as unused.

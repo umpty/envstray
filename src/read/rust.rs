@@ -87,7 +87,11 @@ fn need(tokens: &Tokens<'_>, start: usize, end: usize) -> Need {
     let mut at = end;
     loop {
         if tokens.text(at) == "?" {
-            return Need::Required;
+            return if tokens.is_in_optional_function(start) {
+                Need::Optional
+            } else {
+                Need::Required
+            };
         }
         if tokens.text(at) != "." {
             break;
@@ -106,6 +110,21 @@ fn need(tokens: &Tokens<'_>, start: usize, end: usize) -> Need {
     match tokens.need(start, at) {
         Need::Required => Need::Required,
         _ => Need::Optional,
+    }
+}
+
+/// What the caller of a function that reads a variable does with the result. The
+/// function may return the value itself, which then counts as needed.
+pub(super) fn need_of_call(tokens: &Tokens<'_>, start: usize, end: usize) -> Need {
+    let is_result = matches!(tokens.text(end), "." | "?")
+        || (start.saturating_sub(12)..start)
+            .rev()
+            .take_while(|at| !matches!(tokens.text(*at), ";" | "{" | "}"))
+            .any(|at| matches!(tokens.text(at), "Ok" | "Some" | "Err" | "match"));
+    if is_result {
+        need(tokens, start, end)
+    } else {
+        tokens.need(start, end)
     }
 }
 
