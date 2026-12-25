@@ -46,7 +46,9 @@ It exits with 1 when something is certain: the program stops without a variable 
 
 A project without an example file never said what it needs, so there nothing is certainly missing. `envstray example` makes the file.
 
-What only a private file such as `.env` defines counts as missing, so the result is the same on your machine and in a pipeline. No value of a variable is ever printed, and no file leaves your machine.
+What only a private file such as `.env` defines counts as missing, so the result is the same on your machine and in a pipeline. No file leaves your machine.
+
+Values in env files and Compose files are not printed, and neither is a part of one that looks like a name, such as the end of `pass$WORD`. Two limits: in a shell script or a step of a pipeline every `$NAME` counts as a variable, also inside a password that was written there, and in an env file a line `ABC=xyz` counts as an assignment, also inside a secret of several lines without quotes.
 
 To add the missing names to the example file, without values, or to make one:
 

@@ -239,15 +239,18 @@ impl Project {
     }
 
     /// Adds the doubtful names that something else has as well. The others are
-    /// only told by their place.
+    /// only told by their place. A script is no witness for what follows a `$`,
+    /// because it can have the same password.
     fn add_known(&mut self, doubtful: Vec<Doubtful>) {
         for found in doubtful {
             let (name, place) = match &found {
                 Doubtful::Defined(name, defined) => (name, &defined.place),
                 Doubtful::Used(name, used) => (name, &used.place),
             };
+            let is_used = matches!(found, Doubtful::Used(..));
             let known = self.variables.get_mut(name).filter(|variable| {
-                !variable.uses.is_empty()
+                let mut uses = variable.uses.iter();
+                uses.any(|other| !is_used || other.by != By::Script)
                     || !variable.definitions.is_empty()
                     || !variable.sets.is_empty()
             });

@@ -35,7 +35,6 @@ pub(crate) struct Config {
 pub(crate) fn compose(text: &str) -> Result<Config, Invalid> {
     let yaml = Yaml::parse(text)?;
     let mut config = Config::default();
-    let mut values = HashSet::new();
     for root in &yaml.roots {
         let Some(services) = yaml.get(*root, "services") else {
             continue;
@@ -44,11 +43,6 @@ pub(crate) fn compose(text: &str) -> Result<Config, Invalid> {
             let is_own = yaml.get(service.value, "build").is_some();
             if let Some(environment) = yaml.get(service.value, "environment") {
                 config.environment(&yaml, environment, is_own);
-                let entries = yaml.entries(environment).into_iter();
-                let entries = entries.map(|entry| entry.value);
-                let items = yaml.items(environment).iter().copied();
-                let scalars = entries.chain(items).filter_map(|node| yaml.scalar(node));
-                values.extend(scalars.map(|scalar| scalar.text.as_ptr()));
             }
             if let Some(files) = yaml.get(service.value, "env_file").filter(|_| !is_own) {
                 let paths = yaml.items(files).iter().copied().chain([files]);
@@ -62,8 +56,7 @@ pub(crate) fn compose(text: &str) -> Result<Config, Invalid> {
         }
     }
     for scalar in yaml.scalars() {
-        let is_value = values.contains(&scalar.text.as_ptr());
-        interpolated(scalar, is_value, &mut config.facts);
+        interpolated(scalar, &mut config.facts);
     }
     Ok(config)
 }
@@ -112,18 +105,30 @@ pub(crate) fn workflow(text: &str) -> Result<Config, Invalid> {
 pub(crate) fn gitlab(text: &str) -> Result<Config, Invalid> {
     let yaml = Yaml::parse(text)?;
     let mut config = Config::default();
+    let mut values = HashSet::new();
     for root in &yaml.roots {
         let jobs = yaml.entries(*root).into_iter().map(|entry| entry.value);
         for node in jobs.chain([*root]) {
             if let Some(variables) = yaml.get(node, "variables") {
                 config.environment(&yaml, variables, true);
+                let scalars = yaml.scalars_in(variables).into_iter();
+                values.extend(scalars.map(|scalar| scalar.text.as_ptr()));
             }
         }
     }
+    let mut in_values = Facts::default();
     for scalar in yaml.scalars() {
-        script(scalar, &mut config.facts);
+        let is_value = values.contains(&scalar.text.as_ptr());
+        let facts = if is_value {
+            &mut in_values
+        } else {
+            &mut config.facts
+        };
+        script(scalar, facts);
     }
-    for read in &mut config.facts.reads {
+    config.facts.in_values = in_values.reads;
+    let reads = config.facts.reads.iter_mut();
+    for read in reads.chain(&mut config.facts.in_values) {
         read.need = Need::Optional;
     }
     Ok(config)
@@ -247,10 +252,10 @@ fn is_itself(name: &str, value: &str) -> bool {
     end.is_some_and(|end| matches!(end, "" | "}") || end.starts_with('?'))
 }
 
-/// Finds `${NAME}`, `${NAME:-default}` and `$NAME`. `$$` is a dollar sign. In
-/// the value of a variable, `$NAME` can also be a part of a password in which the
+/// Finds `${NAME}`, `${NAME:-default}` and `$NAME`. `$$` is a dollar sign. With
+/// other text around it, `$NAME` can also be a part of a password in which the
 /// dollar sign should have been doubled.
-fn interpolated(scalar: Scalar<'_>, is_value: bool, facts: &mut Facts) {
+fn interpolated(scalar: Scalar<'_>, facts: &mut Facts) {
     let text = scalar.text;
     let lines = Lines::new(scalar);
     let bytes = text.as_bytes();
@@ -281,10 +286,13 @@ fn interpolated(scalar: Scalar<'_>, is_value: bool, facts: &mut Facts) {
             _ => Need::Plain,
         };
         let is_whole = end - start + 1 == text.trim().len();
-        let reads = if is_value && !has_brace && !is_whole {
-            &mut facts.in_values
-        } else {
+        // Compose refuses a brace that anything else follows.
+        let is_closed = matches!(bytes.get(end), Some(b'}' | b':' | b'-' | b'+' | b'?'));
+        let is_name = if has_brace { is_closed } else { is_whole };
+        let reads = if is_name {
             &mut facts.reads
+        } else {
+            &mut facts.in_values
         };
         reads.push(Read {
             name: name.to_owned(),

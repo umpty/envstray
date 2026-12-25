@@ -27,7 +27,9 @@ Envstray needs the names and their lines. Where the loaders differ it follows mo
 
 A private key that is written over several lines without quotes gives wrong names in most loaders, such as a piece of the key. Envstray skips the lines between `-----BEGIN` and `-----END`, and those of a value that begins with a bracket.
 
-Some lines look like an assignment and may be a part of a value: `JBSWY3DPEHPK3PXP=` at the end of encoded data, everything after a quote that is never closed, the line after one that is neither an assignment nor a comment, and the line after a `\`. Such a name counts when the code or another file has it too. Otherwise only the line number is told, with `--verbose`.
+Some lines look like an assignment and may be a part of a value: `JBSWY3DPEHPK3PXP=` with any number of `=` at the end of encoded data, everything after a quote that is never closed, the line after one that is neither an assignment nor a comment, and the line after a `\`. Such a name counts when the code or another file has it too. Otherwise only the line number is told, with `--verbose`.
+
+One case cannot be told from an assignment: a value over several lines without quotes, with a line such as `ABC=xyz` in it. No loader reads such a file as it was meant, and `ABC` is shown as a name.
 
 A line that it does not understand is reported by its number, never by its text.
 

@@ -107,8 +107,54 @@ const FORMS: [&str; 34] = [
     "@=@&@=@",
 ];
 
+/// The body of a service, with the marker where a password was written without
+/// doubling its dollar sign.
+const COMPOSE_FORMS: [&str; 18] = [
+    "command: run --pw tr0ub4dor$@",
+    "command: [\"run\", \"--pw=tr0ub4dor$@\"]",
+    "command: run $@ now",
+    "command: |\n  run\n  --pw a$@\n",
+    "entrypoint: sh -c 'mysql -p$@x'",
+    "labels:\n  - \"auth=admin:$apr1$@$@/x.\"",
+    "labels:\n  auth: admin:$apr1$@$@",
+    "build:\n  context: .\n  args:\n    - PW=x$@",
+    "build:\n  context: .\n  args:\n    PW: x$@/y",
+    "secrets:\n  - content: a$@",
+    "environment:\n  A_KEY: a$@",
+    "environment:\n  - A_KEY=a$@$@",
+    "environment:\n  A_KEY: ${B_KEY:-a$@}",
+    "environment:\n  A_KEY: a${@",
+    "healthcheck:\n  test: curl -u me:x$@ http://a",
+    "image: a:$@-x",
+    "volumes:\n  - ./a$@:/b",
+    "x-$@: 1",
+];
+
+/// What every command says in every format. The last one changes the example.
+fn every_output(tree: &Tree) -> Vec<String> {
+    let commands = [
+        &["check"][..],
+        &["check", "--verbose"],
+        &["check", "--strict", "--optional", "--verbose"],
+        &["check", "--json"],
+        &["check", "--json", "--optional", "--verbose"],
+        &["list"],
+        &["list", "--verbose"],
+        &["list", "--json", "--verbose"],
+        &["example", "--dry-run", "--optional"],
+        &["example", "--verbose", "--optional"],
+    ];
+    commands
+        .into_iter()
+        .map(|arguments| {
+            let run = tree.run(arguments);
+            format!("{arguments:?}\n{}{}", run.stdout, run.stderr)
+        })
+        .collect()
+}
+
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(150))]
+    #![proptest_config(ProptestConfig::with_cases(100))]
 
     /// Puts a marker into values in every way that could make a part of a value
     /// look like a name.
@@ -118,37 +164,35 @@ proptest! {
         marker in prop::sample::select(vec!["ZQJXW3PEHPK3PXPA", "zqjxwvkcorrect", "zQJxw9Vk", "ZQJXWVKCORRECT", "ZQJXW_VK"]),
         path in prop::sample::select(vec![".env", ".env.example", "a/.env.local", "b.env"]),
         line_break in prop::sample::select(vec!["\n", "\r\n"]),
-        padded in any::<bool>(),
+        padding in prop::sample::select(vec!["", "=", "==", "===", "====", "======", "=,", "====,"]),
+        in_compose in prop::collection::vec(0..COMPOSE_FORMS.len(), 0..4),
     ) {
         let mut env = String::new();
         for (number, form) in forms.iter().enumerate() {
             env.extend([format!("NAME_{number}="), FORMS[*form].replace('@', marker), "\n".to_owned()]);
         }
         // An encoded secret with a last line of its own.
-        if padded && !marker.contains('_') {
-            env.extend([marker, "=\n"]);
+        if !padding.is_empty() && !marker.contains('_') {
+            env.extend([marker, padding, "\n"]);
         }
         let env = env.replace('\n', line_break);
         let tree = Tree::new(&[
             (path, &env),
             ("a.js", "f(process.env.NAME_0, process.env.NAME_9)\n"),
         ]);
-        let mut outputs = Vec::new();
-        for arguments in [
-            &["check", "--verbose", "--optional"][..],
-            &["list", "--verbose"],
-            &["list", "--json"],
-            &["example", "--verbose", "--optional"],
-        ] {
-            let run = tree.run(arguments);
-            outputs.push(format!("{arguments:?}\n{}{}", run.stdout, run.stderr));
+        let mut services = String::from("services:\n");
+        for (number, form) in in_compose.iter().enumerate() {
+            let form = COMPOSE_FORMS[*form].replace('@', marker);
+            let form = form.replace('\n', "\n    ");
+            services.extend([format!("  s{number}:\n    "), form, "\n".to_owned()]);
         }
+        tree.write("compose.yaml", services.as_bytes());
+        let outputs = every_output(&tree);
         let example = std::fs::read_to_string(tree.path(".env.example")).unwrap_or_default();
         let added = example.strip_prefix(env.as_str()).unwrap_or(&example).to_owned();
-        outputs.push(added);
-        for output in outputs {
+        for output in outputs.into_iter().chain([added]) {
             let is_shown = output.to_lowercase().contains(&marker[..4].to_lowercase());
-            prop_assert!(!is_shown, "{path}\n{env}\n{output}");
+            prop_assert!(!is_shown, "{path}\n{env}\n{services}\n{output}");
         }
     }
 }
@@ -213,4 +257,62 @@ fn a_name_in_a_value_counts_when_something_else_has_it() {
     );
     let note = "compose.yaml:6: a $ before a name that nothing defines, write $$ for a dollar sign";
     assert!(run.stderr.contains(note), "{}", run.stderr);
+}
+
+#[test]
+fn padded_data_is_no_name() {
+    for padding in ["=", "==", "===", "====", "======", "====,"] {
+        let example = format!("TOTP_SECRET=\nJBSWY3DPEHPK3PXP{padding}\n");
+        let tree = Tree::new(&[(".env.example", &example)]);
+        for output in every_output(&tree) {
+            assert!(!output.contains("JBSW"), "{padding}\n{output}");
+        }
+    }
+}
+
+#[test]
+fn a_dollar_sign_in_a_password_of_compose_makes_no_name() {
+    for service in COMPOSE_FORMS {
+        let service = service.replace('@', "CORRECTHORSE").replace('\n', "\n    ");
+        let compose = format!("services:\n  a:\n    {service}\n");
+        let secrets = "secrets:\n  key:\n    content: a$CORRECTHORSE\n";
+        // A script alone does not make it a name for the example.
+        for script in ["", "deploy \"$CORRECTHORSE\"\n"] {
+            let tree = Tree::new(&[
+                ("compose.yaml", &format!("{compose}{secrets}")),
+                (".env.example", "A_NAME=\n"),
+                ("a.sh", script),
+            ]);
+            let outputs = every_output(&tree);
+            let is_shown = outputs.iter().any(|output| output.contains("CORRECT"));
+            assert!(!is_shown || !script.is_empty(), "{compose}\n{outputs:?}");
+            let example = tree.read(".env.example");
+            assert!(!example.contains("CORRECT"), "{compose}\n{example}");
+        }
+    }
+}
+
+#[test]
+fn a_name_that_stands_alone_in_compose_is_shown() {
+    for value in [
+        "$IMAGE_TAG",
+        "${IMAGE_TAG}",
+        "a:${IMAGE_TAG}",
+        "a:${IMAGE_TAG:?none}",
+    ] {
+        let compose = format!("services:\n  a:\n    image: {value}\n");
+        let tree = Tree::new(&[("compose.yaml", &compose)]);
+        assert_eq!(tree.findings(&[]), ["undefined IMAGE_TAG"], "{value}");
+    }
+}
+
+#[test]
+fn a_value_in_the_variables_of_gitlab_makes_no_name() {
+    let pipeline = "variables:\n  A_KEY: tr0ub4dor$CORRECTHORSE\njob:\n  script: echo $B_KEY\n";
+    let tree = Tree::new(&[(".gitlab-ci.yml", pipeline)]);
+    let outputs = every_output(&tree).concat();
+    assert!(
+        !outputs.contains("CORRECT") && outputs.contains("B_KEY"),
+        "{outputs}"
+    );
 }
