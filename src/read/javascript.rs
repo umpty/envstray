@@ -358,6 +358,8 @@ impl<'a> Reader<'a> {
         }
         let need = if tokens.text(open + 2) == "," {
             Need::Optional
+        } else if tokens.text(index) == "getOrThrow" {
+            Need::Strict
         } else {
             tokens.need(tokens.start_of_chain(index), close + 1)
         };
@@ -380,7 +382,9 @@ impl<'a> Reader<'a> {
         for (from, _) in tokens.arguments(index + 1) {
             let is_schema = tokens.text(from) == "{"
                 && (self.has_schema
-                    || self.has_only_loud_keys(from) && tokens.arguments(from).len() >= FEW);
+                    || self.has_only_loud_keys(from)
+                        && tokens.arguments(from).len() >= FEW
+                        && !self.has_objects(from));
             if !is_schema {
                 continue;
             }
@@ -409,6 +413,37 @@ impl<'a> Reader<'a> {
                 .all(|(from, _)| self.key(*from).is_some() || self.tokens.text(*from) == ".")
     }
 
+    /// Whether the type at `at` is one of a library, so that everything about it
+    /// is here to see.
+    fn is_known_type(&self, at: usize) -> bool {
+        matches!(
+            self.tokens.text(at),
+            "z" | "zod"
+                | "str"
+                | "bool"
+                | "num"
+                | "url"
+                | "email"
+                | "host"
+                | "port"
+                | "json"
+                | "Joi"
+                | "joi"
+                | "yup"
+                | "v"
+                | "t"
+                | "Schema"
+                | "S"
+                | "Type"
+        )
+    }
+
+    /// Whether a value in the object is an object again, which no variable is.
+    fn has_objects(&self, open: usize) -> bool {
+        let mut arguments = self.tokens.arguments(open).into_iter();
+        arguments.any(|(from, to)| (from..to).any(|at| self.tokens.text(at) == "object"))
+    }
+
     fn keys(&self, open: usize, is_one_of_many: bool, facts: &mut Facts) {
         for (from, to) in self.tokens.arguments(open) {
             // `...(isCloud && { NAME: str() })`
@@ -427,6 +462,9 @@ impl<'a> Reader<'a> {
                 || to == from + 3 && self.is_optional_type(self.tokens.text(from + 2));
             let need = if is_optional {
                 Need::Optional
+            } else if self.has_schema && self.is_known_type(from + 2) {
+                facts.inferred.insert(name.to_owned());
+                Need::Strict
             } else {
                 Need::Plain
             };

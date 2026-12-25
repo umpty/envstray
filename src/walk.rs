@@ -17,6 +17,8 @@ pub(crate) struct Listing {
     pub(crate) files: Vec<PathBuf>,
     /// The env files among them that git does not ignore.
     pub(crate) shared: HashSet<PathBuf>,
+    /// Whether git has something to say about these files.
+    pub(crate) knows_git: bool,
     pub(crate) problems: Vec<Problem>,
 }
 
@@ -58,6 +60,12 @@ pub(crate) fn list(root: &Path, exclude: &[Pattern]) -> Listing {
             }
         }
     }
+    let is_repository = |directory: &Path| directory.join(".git").exists();
+    listing.knows_git = listing
+        .files
+        .iter()
+        .any(|path| path.file_name() == Some(OsStr::new(".gitignore")))
+        || fs::canonicalize(root).is_ok_and(|root| root.ancestors().any(is_repository));
     listing.files.sort_unstable();
     listing
 }

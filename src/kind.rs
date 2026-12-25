@@ -192,7 +192,8 @@ pub(crate) fn is_example(path: &str) -> bool {
     .iter()
     .any(|word| {
         name.split(['.', '-', '_'])
-            .any(|part| part.starts_with(word))
+            // Programs load `.env.defaults` before `.env`.
+            .any(|part| part.starts_with(word) && part != "defaults")
     })
 }
 
@@ -296,12 +297,6 @@ pub(crate) fn has_commands(path: &str) -> bool {
     matches!(name, "package.json" | "Makefile" | "justfile" | "Justfile")
 }
 
-/// Whether the file only lists names for a build tool, and sets none.
-pub(crate) fn is_list_of_names(path: &str) -> bool {
-    let name = path.rsplit('/').next().unwrap_or(path);
-    matches!(name, "turbo.json" | "turbo.jsonc" | "nx.json")
-}
-
 /// Whether the file is a tool for working on the program. What it reads is given
 /// on its command line or by a workflow.
 pub(crate) fn is_script(path: &str) -> bool {
@@ -328,6 +323,8 @@ mod tests {
             ".flaskenv",
             ".dev.vars",
             "a/.env.test",
+            ".env.defaults",
+            "x/defaults.env",
         ] {
             assert_eq!(of(name, ""), Kind::Env, "{name}");
         }
@@ -339,7 +336,6 @@ mod tests {
             ".env.local.example",
             "secrets.env.template",
             ".env.dist",
-            "x/defaults.env",
         ] {
             assert_eq!(of(name, ""), Kind::Example, "{name}");
         }

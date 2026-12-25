@@ -34,7 +34,7 @@ A line that it does not understand is reported by its number, never by its text.
 ## Which files
 
 - An env file is one called `.env`, `.env.something`, `something.env`, `.flaskenv` or `.dev.vars`.
-- It is an example when a part of the name is `example`, `sample`, `template`, `dist`, `tpl`, `default` or `schema`, as in `.env.example`, `.example.env`, `env.sample` and `defaults.env`.
+- It is an example when a part of the name is `example`, `sample`, `template`, `dist`, `tpl`, `default` or `schema`, as in `.env.example`, `.example.env` and `env.sample`. `.env.defaults` is none, because programs load it before `.env`.
 - Files that git ignores are read when they are env files. Those in a directory that git ignores are not.
 - A link is read when it leads out of the project. Inside the project, the file that it leads to is read once.
 - `.envrc` is read as a shell script.

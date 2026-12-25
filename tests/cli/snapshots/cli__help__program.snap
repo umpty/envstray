@@ -28,7 +28,7 @@ Examples:
   envstray list --name 'STRIPE_*'
 
 Exit codes:
-  0  nothing wrong, or done
-  1  check found something, or another command failed
+  0  nothing is certainly wrong, or done
+  1  check found something certain, or another command failed
   2  wrong usage
   3  check could not read everything

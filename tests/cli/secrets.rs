@@ -185,7 +185,7 @@ fn no_part_of_a_value_in_another_file_is_shown() {
 fn a_name_in_a_value_counts_when_something_else_has_it() {
     let tree = Tree::new(&[
         (
-            ".env",
+            ".env.production",
             "HOST_NAME=a\nURL=http://$HOST_NAME/$OTHER\nAPIKEYVALUE=\n",
         ),
         ("a.js", "f(process.env.URL, process.env.APIKEYVALUE)\n"),
@@ -193,15 +193,18 @@ fn a_name_in_a_value_counts_when_something_else_has_it() {
     assert_eq!(tree.findings(&[]), [""; 0]);
     let names = tree.run(&["list"]).stdout;
     assert!(
-        names.contains("HOST_NAME\n  used     .env:2") && !names.contains("OTHER"),
+        names.contains("HOST_NAME\n  used     .env.production:2") && !names.contains("OTHER"),
         "{names}"
     );
     assert!(
-        names.contains("APIKEYVALUE\n  used     a.js:1\n  defined  .env:3"),
+        names.contains("APIKEYVALUE\n  used     a.js:1\n  defined  .env.production:3"),
         "{names}"
     );
     let compose = "services:\n  a:\n    environment:\n      URL: http://$HOST_NAME\n      ONE: $WHOLE\n      TWO: a$ME\n";
-    let tree = Tree::new(&[("compose.yaml", compose), (".env", "HOST_NAME=a\n")]);
+    let tree = Tree::new(&[
+        ("compose.yaml", compose),
+        (".env.production", "HOST_NAME=a\n"),
+    ]);
     let run = tree.run(&["check"]);
     assert!(
         run.stdout.contains("WHOLE") && !run.stdout.contains("HOST_NAME"),

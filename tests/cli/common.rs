@@ -50,13 +50,15 @@ impl Tree {
     pub(crate) fn findings(&self, arguments: &[&str]) -> Vec<String> {
         let run = self.run(&[&["check", "--json"], arguments].concat());
         assert!(matches!(run.code, Some(0 | 1)), "{run:?}");
-        run.json()
-            .iter()
-            .map(|finding| {
-                let text = |key: &str| finding[key].as_str().unwrap().to_owned();
-                format!("{} {}", text("problem"), text("name"))
-            })
-            .collect()
+        run.findings(|_| true)
+    }
+
+    /// The same for what is certain, after a look at the exit code.
+    pub(crate) fn certain(&self, arguments: &[&str]) -> Vec<String> {
+        let run = self.run(&[&["check", "--json"], arguments].concat());
+        let found = run.findings(|finding| finding["certain"] == true);
+        assert_eq!(run.code, Some(i32::from(!found.is_empty())), "{run:?}");
+        found
     }
 }
 
@@ -69,6 +71,26 @@ pub(crate) struct Run {
 }
 
 impl Run {
+    /// `problem NAME` for each finding, in the order of the alphabet.
+    fn findings(&self, is_wanted: impl Fn(&serde_json::Value) -> bool) -> Vec<String> {
+        let findings = self.json();
+        let mut found: Vec<(usize, String)> = findings
+            .iter()
+            .filter(|finding| is_wanted(finding))
+            .map(|finding| {
+                let text = |key: &str| finding[key].as_str().unwrap();
+                let order = ["undefined", "undocumented", "unused", "duplicate"];
+                let order = order.iter().position(|one| *one == text("problem"));
+                (
+                    order.unwrap(),
+                    format!("{} {}", text("problem"), text("name")),
+                )
+            })
+            .collect();
+        found.sort();
+        found.into_iter().map(|(_, text)| text).collect()
+    }
+
     pub(crate) fn json(&self) -> Vec<serde_json::Value> {
         let lines = self.stdout.lines();
         lines

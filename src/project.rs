@@ -14,7 +14,7 @@ use crate::lexer::{self, Language, is_word};
 use crate::parallel::map;
 use crate::pattern::Pattern;
 use crate::problem::{Note, Problem, slashes};
-use crate::read::{Class, Field, Need, Read};
+use crate::read::{Class, Field, Need, Read, Set};
 use crate::walk::list;
 
 /// A line of a file of the project.
@@ -30,6 +30,12 @@ pub struct Use {
     pub place: Place,
     pub need: Need,
     pub(crate) by: By,
+    /// Whether the place gets nothing of what the same file defines, as a step of
+    /// a workflow gets nothing of another step.
+    pub(crate) is_apart: bool,
+    /// Whether the place only reads it through something of a library or of the
+    /// project.
+    pub(crate) is_inferred: bool,
 }
 
 /// What kind of file uses a variable.
@@ -52,8 +58,20 @@ pub struct Defined {
     pub origin: Origin,
     pub(crate) block: usize,
     pub(crate) is_own: bool,
-    /// Whether the file shows people which variables there are.
-    pub(crate) is_shown: bool,
+    pub(crate) audience: Audience,
+    /// Whether the same block gives the variable another value before.
+    pub(crate) is_changed: bool,
+}
+
+/// Who has the file with a definition.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Audience {
+    /// Only this machine, because git ignores it.
+    Private,
+    /// Everybody.
+    Everybody,
+    /// Everybody, and it shows people which variables there are.
+    Readers,
 }
 
 /// What kind of file gives a variable its value.
@@ -81,6 +99,8 @@ pub struct Variable {
 pub(crate) struct Example {
     pub(crate) path: String,
     pub(crate) directory: String,
+    /// Whether the file exists. One that does not is about to be made.
+    pub(crate) is_there: bool,
 }
 
 #[derive(Debug, Default)]
@@ -92,11 +112,12 @@ pub struct Project {
     pub(crate) examples: Vec<Example>,
     /// Directories with a manifest, which are projects of their own.
     pub(crate) packages: HashSet<String>,
+    /// Those of them that are programs, which get their variables on their own.
+    pub(crate) programs: HashSet<String>,
     /// Beginnings of names that the code puts together.
     prefixes: BTreeSet<String>,
     /// Ends of such names.
     endings: BTreeSet<String>,
-    maps_fields: bool,
     pub(crate) is_laravel: bool,
     pub notes: Vec<Note>,
     pub problems: Vec<Problem>,
@@ -120,7 +141,7 @@ impl Project {
             threads,
             &listing.files,
             || (),
-            |(), path| read_file(root, path, listing.shared.contains(path)),
+            |(), path| read_file(root, path, &listing),
         );
         let mut project = Self {
             root: root.to_path_buf(),
@@ -138,6 +159,7 @@ impl Project {
             }
         }
         project.packages = packages(&files);
+        project.programs = programs(&files, &project.packages);
         project.files = listing.files;
         project.combine(files);
         Ok(project)
@@ -202,7 +224,6 @@ impl Project {
             if is_env && file.is_aside {
                 continue;
             }
-            self.maps_fields |= file.facts.maps_fields;
             self.prefixes.extend(file.facts.prefixes.drain(..));
             self.endings.extend(file.facts.endings.drain(..));
             let computed = file.facts.computed.iter();
@@ -266,35 +287,90 @@ impl Project {
             file.facts.reads.iter().cloned().partition(is_in_test);
         for (reads, by) in [(others, by), (tests, By::Aside)] {
             for read in needs_per_file(&reads) {
+                let is_inferred = file.facts.inferred.contains(&read.name);
                 let variable = self.variables.entry(read.name).or_default();
                 variable.uses.push(Use {
                     place: place(read.line),
                     need: read.need,
                     by,
+                    is_apart: false,
+                    is_inferred,
                 });
             }
+        }
+        for read in &file.facts.out_of_reach {
+            let variable = self.variables.entry(read.name.clone()).or_default();
+            variable.uses.push(Use {
+                place: place(read.line),
+                need: Need::Plain,
+                by: By::Script,
+                is_apart: true,
+                is_inferred: false,
+            });
         }
         doubtful.extend(file.facts.in_values.iter().map(|read| {
             let used = Use {
                 place: place(read.line),
                 need: read.need,
                 by,
+                is_apart: false,
+                is_inferred: false,
             };
             Doubtful::Used(read.name.clone(), used)
         }));
+        self.add_definitions(file, is_foreign, doubtful);
+        if !file.is_aside {
+            for set in &file.facts.sets {
+                let variable = self.variables.entry(set.name.clone()).or_default();
+                variable.sets.push(place(set.line));
+            }
+        }
+        if file.kind == Kind::Example {
+            let commented = file.commented.iter();
+            for entry in commented.filter(|_| !file.is_private) {
+                let variable = self.variables.entry(entry.name.clone()).or_default();
+                variable.commented.push(place(entry.line));
+            }
+            let directory = file.path.rsplit_once('/').map_or("", |(before, _)| before);
+            self.examples.push(Example {
+                path: file.path.clone(),
+                directory: directory.to_owned(),
+                is_there: true,
+            });
+        }
+    }
+
+    fn add_definitions(
+        &mut self,
+        file: &FileFacts,
+        is_foreign: bool,
+        doubtful: &mut Vec<Doubtful>,
+    ) {
+        let is_offered = kind::is_in_catalogue(&file.path);
         let origin = match file.kind {
             Kind::Example => Origin::Example,
             Kind::Env => Origin::EnvFile,
             Kind::Compose => Origin::Compose,
             _ => Origin::Workflow,
         };
+        let audience = if file.is_private {
+            Audience::Private
+        } else if origin == Origin::Example || file.is_shared {
+            Audience::Readers
+        } else {
+            Audience::Everybody
+        };
         for definition in &file.definitions {
             let defined = Defined {
-                place: place(definition.line),
+                place: Place {
+                    path: file.path.clone(),
+                    line: definition.line,
+                },
                 origin,
                 block: definition.block,
                 is_own: definition.is_own && !is_foreign && !file.is_aside,
-                is_shown: origin == Origin::Example || file.is_shared,
+                audience,
+                is_changed: definition.is_changed && !file.is_aside && !is_offered,
             };
             if definition.is_doubtful {
                 doubtful.push(Doubtful::Defined(definition.name.clone(), defined));
@@ -311,23 +387,15 @@ impl Project {
                 variable.definitions.push(defined);
             }
         }
-        if !file.is_aside {
-            for set in &file.facts.sets {
-                let variable = self.variables.entry(set.name.clone()).or_default();
-                variable.sets.push(place(set.line));
-            }
-        }
-        if file.kind == Kind::Example {
-            for entry in &file.commented {
-                let variable = self.variables.entry(entry.name.clone()).or_default();
-                variable.commented.push(place(entry.line));
-            }
-            let directory = file.path.rsplit_once('/').map_or("", |(before, _)| before);
-            self.examples.push(Example {
-                path: file.path.clone(),
-                directory: directory.to_owned(),
-            });
-        }
+    }
+
+    /// Counts a file at the root as an example although it is not there yet.
+    pub(crate) fn plan_example(&mut self, name: &str) {
+        self.examples.push(Example {
+            path: name.to_owned(),
+            directory: String::new(),
+            is_there: false,
+        });
     }
 
     /// The env files that a program from elsewhere reads: they have a name of their
@@ -385,26 +453,61 @@ impl Project {
             .any(|prefix| prefix.len() > 1 && name.starts_with(prefix.as_str()))
     }
 
-    /// Searches every file that is not an env file for these names, as whole
-    /// words outside comments.
-    pub(crate) fn mentions(&mut self, names: &[&str]) -> HashMap<String, Mentions> {
-        let mut patterns: Vec<String> = names.iter().map(|name| (*name).to_owned()).collect();
-        if self.maps_fields {
-            patterns.extend(names.iter().map(|name| name.to_ascii_lowercase()));
+    /// Whether what the file at `definition` defines is there for the code at
+    /// `path`. A program in a monorepo gets nothing of what another one has.
+    pub(crate) fn reaches(&self, definition: &str, path: &str) -> bool {
+        let directory = definition.rsplit_once('/').map_or("", |(before, _)| before);
+        let program = |path: &str| {
+            let above = self
+                .programs
+                .iter()
+                .filter(|program| is_above(program, path));
+            above.max_by_key(|program| program.len())
+        };
+        match (program(definition), program(path)) {
+            (Some(one), Some(other)) => one == other || is_above(directory, path),
+            _ => true,
+        }
+    }
+
+    /// Searches every file that is not an env file for names, as whole words
+    /// outside comments. Of the `loose` ones, any way to write them counts:
+    /// `max_size` and `maxSize` are uses of `MAX_SIZE`.
+    pub(crate) fn mentions(
+        &self,
+        exact: &BTreeSet<&str>,
+        loose: &BTreeSet<&str>,
+    ) -> HashMap<String, Mentions> {
+        let mut patterns: BTreeMap<String, Vec<&str>> = BTreeMap::new();
+        for name in exact.union(loose) {
+            let spellings: &[&str] = if loose.contains(name) {
+                &["_", "", "-", "."]
+            } else {
+                &["_"]
+            };
+            for between in spellings {
+                let spelling = name.replace('_', between).to_ascii_lowercase();
+                let names = patterns.entry(spelling).or_default();
+                if !names.contains(name) {
+                    names.push(name);
+                }
+            }
         }
         let mut found: HashMap<String, Mentions> = HashMap::new();
-        if names.is_empty() {
+        if patterns.is_empty() {
             return found;
         }
         // The number and the length of names are far below what it refuses.
         let Ok(search) = AhoCorasick::builder()
             .match_kind(aho_corasick::MatchKind::LeftmostLongest)
-            .build(&patterns)
+            .ascii_case_insensitive(true)
+            .build(patterns.keys())
         else {
             return found;
         };
-        let known: HashSet<(&str, &str, u32)> = names
-            .iter()
+        let names: Vec<Vec<&str>> = patterns.into_values().collect();
+        let known: HashSet<(&str, &str, u32)> = exact
+            .union(loose)
             .filter_map(|name| Some((*name, self.variables.get(*name)?)))
             .flat_map(|(name, variable)| {
                 let definitions = variable.definitions.iter().map(|defined| &defined.place);
@@ -420,22 +523,53 @@ impl Project {
             || (),
             |(), path| hits(&self.root, path, &search),
         );
-        for (hits, path) in hits.iter().zip(&self.files) {
+        for (hits, path) in hits.into_iter().zip(&self.files) {
             let path = slashes(path);
             for hit in hits {
-                let name = names[hit.pattern % names.len()];
-                if known.contains(&(name, path.as_str(), hit.line)) {
-                    continue;
+                for name in &names[hit.pattern] {
+                    let is_exact = hit.text == *name;
+                    if known.contains(&(name, path.as_str(), hit.line))
+                        || !is_exact && !loose.contains(name)
+                    {
+                        continue;
+                    }
+                    let mentions = found.entry((*name).to_owned()).or_default();
+                    mentions.is_in_text = true;
+                    if !is_exact {
+                        continue;
+                    }
+                    mentions.is_in_code |= hit.is_code;
+                    if hit.is_assigned {
+                        mentions.is_deployed |=
+                            kind::is_deployment(&path) || kind::has_commands(&path);
+                        mentions.assigned.get_or_insert_with(|| Place {
+                            path: path.clone(),
+                            line: hit.line,
+                        });
+                    }
                 }
-                let mentions = found.entry(name.to_owned()).or_default();
-                mentions.is_in_code |= hit.is_code;
-                mentions.is_in_config |= !hit.is_code && !kind::is_list_of_names(&path);
-                mentions.is_deployed |=
-                    kind::is_deployment(&path) || hit.is_assigned && kind::has_commands(&path);
             }
         }
         found
     }
+}
+
+/// The packages that are programs and no libraries: those with an env file or an
+/// image of their own, or in a directory for programs.
+fn programs(files: &[FileFacts], packages: &HashSet<String>) -> HashSet<String> {
+    let has_own = files.iter().filter_map(|file| {
+        let (directory, name) = file.path.rsplit_once('/')?;
+        let is_sign =
+            matches!(file.kind, Kind::Env | Kind::Example) || name.starts_with("Dockerfile");
+        is_sign.then_some(directory)
+    });
+    let has_own: HashSet<&str> = has_own.collect();
+    let is_program = |package: &&String| {
+        let parent = package.rsplit_once('/').map_or("", |(before, _)| before);
+        let parent = parent.rsplit('/').next().unwrap_or_default();
+        has_own.contains(package.as_str()) || matches!(parent, "apps" | "services" | "servers")
+    };
+    packages.iter().filter(is_program).cloned().collect()
 }
 
 /// The directories below the root that hold the manifest of a package.
@@ -458,20 +592,24 @@ fn packages(files: &[FileFacts]) -> HashSet<String> {
 }
 
 /// Where a name occurs, apart from where it is known to be used or defined.
-#[derive(Debug, Default, Clone, Copy)]
+#[derive(Debug, Default, Clone)]
 pub(crate) struct Mentions {
+    /// Anywhere, perhaps in another spelling.
+    pub(crate) is_in_text: bool,
     pub(crate) is_in_code: bool,
-    pub(crate) is_in_config: bool,
-    /// Whether that is a file that provides variables to a deployed program.
+    /// The first place in a configuration that gives it a value.
+    pub(crate) assigned: Option<Place>,
+    /// Whether such a file provides variables to a deployed program.
     pub(crate) is_deployed: bool,
 }
 
 /// One place where a name occurs.
 struct Hit {
     pattern: usize,
+    text: String,
     line: u32,
     is_code: bool,
-    /// Whether a `=` follows.
+    /// Whether a configuration gives it a value there.
     is_assigned: bool,
 }
 
@@ -484,7 +622,7 @@ fn hits(root: &Path, path: &Path, search: &AhoCorasick) -> Vec<Hit> {
         return Vec::new();
     }
     // It was read before. When it is gone now, it mentions nothing.
-    let Ok(Content::Text(source)) = content(&root.join(path)) else {
+    let Ok(Content::Text(source)) = content(&root.join(path), kind::of(&name, "")) else {
         return Vec::new();
     };
     let text = source.text();
@@ -523,26 +661,84 @@ fn hits(root: &Path, path: &Path, search: &AhoCorasick) -> Vec<Hit> {
             after > 0 && spans[after - 1].1 > at
         })
     };
-    let is_in_comment = |at: usize| {
-        let start = memchr::memrchr(b'\n', &bytes[..at]).map_or(0, |found| found + 1);
-        let line = text[start..at].trim_start();
-        ["#", "//", "<!--"]
-            .iter()
-            .any(|mark| line.starts_with(mark))
+    // The words are in order, so each line is looked at once.
+    let (mut searched, mut is_comment) = (0, None);
+    let mut is_in_comment = |at: usize| {
+        let line = memchr::memrchr(b'\n', &bytes[searched..at]).map(|found| searched + found + 1);
+        searched = at;
+        if let Some(start) = line.or(is_comment.is_none().then_some(0)) {
+            let line = text[start..].trim_start();
+            let marks = ["#", "//", "<!--"];
+            is_comment = Some(marks.iter().any(|mark| line.starts_with(mark)));
+        }
+        is_comment == Some(true)
     };
     words
         .into_iter()
         .filter_map(|(pattern, at, end)| {
             let is_code = is_in_code(at);
-            let is_mentioned = is_code || is_configuration && (is_example || !is_in_comment(at));
+            let is_comment = is_in_comment(at);
+            let is_mentioned = is_code || is_configuration && (is_example || !is_comment);
             is_mentioned.then(|| Hit {
                 pattern,
+                text: text[at..end].to_owned(),
                 line: source.line(at),
                 is_code,
-                is_assigned: bytes.get(end) == Some(&b'='),
+                is_assigned: !is_code && is_assigned(text, at, end, is_example),
             })
         })
         .collect()
+}
+
+/// Whether a configuration gives a value to the name between `at` and `end`:
+/// `NAME=1`, `"NAME": 1`, `ENV NAME 1`, or `name: NAME` before a `value:`. A list
+/// of names does not, and neither does `NAME: $NAME`.
+fn is_assigned(text: &str, at: usize, end: usize, is_example: bool) -> bool {
+    /// More than any line needs.
+    const FAR: usize = 200;
+    let begin = text.floor_char_boundary(at.saturating_sub(FAR));
+    let begin = text[begin..at]
+        .rfind('\n')
+        .map_or(begin, |found| begin + found + 1);
+    let stop = text.floor_char_boundary(end + FAR);
+    let stop = text[end..stop].find('\n').map_or(stop, |found| end + found);
+    let (before, after) = (&text[begin..at], &text[end..stop]);
+    let is_quote = |sign: char| matches!(sign, '"' | '\'');
+    let before = before.trim_end_matches(is_quote).trim_end();
+    let word = before
+        .rsplit(|sign: char| sign.is_whitespace() || is_quote(sign))
+        .next()
+        .unwrap_or_default();
+    let is_instruction = matches!(before.trim_start(), "ENV" | "ARG");
+    let is_named = ["name:", "name=", "key:"]
+        .iter()
+        .any(|end| word.ends_with(end))
+        || ["name", "\"name\":", "\"key\":"]
+            .iter()
+            .any(|end| before.trim_end_matches(['=', ' ']).ends_with(end));
+    if is_instruction || is_named {
+        return true;
+    }
+    let after = after.trim_start_matches(is_quote).trim_start();
+    let value = [":=", "?=", "+=", "=", ":"]
+        .iter()
+        .find_map(|sign| after.strip_prefix(sign))
+        .filter(|value| !value.starts_with(['=', ':', '/', '>']));
+    let Some(value) = value else {
+        return false;
+    };
+    let value = value
+        .trim()
+        .trim_matches(|sign: char| is_quote(sign) || sign == ',');
+    if value.is_empty() {
+        return is_example;
+    }
+    let bare = value.trim_start_matches(|sign: char| "${%( ".contains(sign));
+    let bare = bare.strip_prefix("env.").unwrap_or(bare);
+    let is_itself = bare
+        .strip_prefix(&text[at..end])
+        .is_some_and(|rest| bare.len() < value.len() && !rest.starts_with('_'));
+    !is_itself
 }
 
 /// The parts of the text that are not comments.
@@ -605,30 +801,31 @@ fn resolve_constants(files: &mut [FileFacts]) {
         let Some(language) = language(file) else {
             continue;
         };
-        for read in std::mem::take(&mut file.facts.by_constant) {
-            let here: BTreeSet<&String> = file
-                .facts
-                .constants
+        let constants = std::mem::take(&mut file.facts.constants);
+        let name_of = |constant: &str| {
+            let here: BTreeSet<&String> = constants
                 .iter()
-                .filter(|(constant, _)| *constant == read.name)
+                .filter(|(other, _)| other == constant)
                 .map(|(_, name)| name)
                 .collect();
-            let elsewhere = everywhere.get(&(language, read.name.clone()));
-            let names: Vec<String> = match elsewhere {
-                _ if here.len() == 1 => here.into_iter().cloned().collect(),
-                Some(names) if here.is_empty() && names.len() == 1 => {
-                    names.iter().cloned().collect()
-                }
-                _ => {
-                    file.facts.computed.push(read.line);
-                    continue;
-                }
+            let names = if here.is_empty() {
+                let elsewhere = everywhere.get(&(language, constant.to_owned()))?;
+                elsewhere.iter().collect()
+            } else {
+                here
             };
-            let reads = names.into_iter().map(|name| Read {
-                name,
-                ..read.clone()
-            });
-            file.facts.reads.extend(reads);
+            names.first().filter(|_| names.len() == 1).copied().cloned()
+        };
+        for read in std::mem::take(&mut file.facts.by_constant) {
+            match name_of(&read.name) {
+                Some(name) => file.facts.reads.push(Read { name, ..read }),
+                None => file.facts.computed.push(read.line),
+            }
+        }
+        for set in std::mem::take(&mut file.facts.sets_by_constant) {
+            let name = name_of(&set.name);
+            let line = set.line;
+            file.facts.sets.extend(name.map(|name| Set { name, line }));
         }
     }
 }
@@ -642,6 +839,9 @@ fn resolve_helpers(files: &mut [FileFacts]) {
         let Some(language) = language(file) else {
             continue;
         };
+        // Several reads in one function say something together. Functions with
+        // the same name in other files are others.
+        let mut here: HashMap<Key, Traits> = HashMap::new();
         for helper in &file.facts.helpers {
             let key = (language, helper.function.clone(), helper.argument);
             let traits = Traits {
@@ -649,12 +849,17 @@ fn resolve_helpers(files: &mut [FileFacts]) {
                 need: Some(helper.need),
             };
             match &helper.through {
-                None => helpers.entry(key).or_default().add(traits),
+                None => here.entry(key).or_default().add(traits),
                 Some((function, argument)) => {
                     let through = (language, function.clone(), *argument);
                     waiting.push((key, through, traits, helper.passes_more));
                 }
             }
+        }
+        for (key, traits) in here {
+            let known = helpers.entry(key).or_insert(traits);
+            known.has_fallback |= traits.has_fallback;
+            known.need = known.need.min(traits.need);
         }
     }
     // Each round finds functions one call further away.
@@ -668,6 +873,8 @@ fn resolve_helpers(files: &mut [FileFacts]) {
             let has_fallback = inner.has_fallback && *passes_more;
             if has_fallback || inner.need == Some(Need::Optional) {
                 traits.need = Some(Need::Optional);
+            } else {
+                traits.need = traits.need.max(inner.need);
             }
             helpers.entry(key.clone()).or_default().add(traits);
             false
@@ -686,6 +893,9 @@ fn resolve_helpers(files: &mut [FileFacts]) {
                 let mut read = call.read;
                 if helper.need == Some(Need::Optional) || call.has_more && helper.has_fallback {
                     read.need = Need::Optional;
+                } else if call.is_sure_to_run && read.need > Need::Optional {
+                    read.need = read.need.max(helper.need.unwrap_or(Need::Plain));
+                    file.facts.inferred.insert(read.name.clone());
                 }
                 file.facts.reads.push(read);
             }
@@ -714,9 +924,11 @@ impl Traits {
 /// variable, the other is inside that test or after it.
 fn together(one: Need, other: Need) -> Need {
     match (one, other) {
+        // It stops in one place and goes on in another.
+        (Need::Required, Need::Optional) | (Need::Optional, Need::Required) => Need::Plain,
         (Need::Required, _) | (_, Need::Required) => Need::Required,
         (Need::Optional, _) | (_, Need::Optional) => Need::Optional,
-        _ => Need::Plain,
+        _ => one.max(other),
     }
 }
 
@@ -758,6 +970,46 @@ fn apply_laravel(files: &mut [FileFacts]) {
     }
 }
 
+/// The name of a file as a module: `a/b.py` is `a.b`, and `a/__init__.py` is `a`.
+fn module(path: &str) -> String {
+    let path = path.rsplit_once('.').map_or(path, |(before, _)| before);
+    let path = path.strip_suffix("/__init__").unwrap_or(path);
+    path.replace('/', ".")
+}
+
+/// The class that a name in the file `from` stands for. Many projects have
+/// several classes with a name such as `Config`.
+fn origin_of<'a>(
+    candidates: &'a [(usize, Class)],
+    modules: &[String],
+    from: usize,
+    module: &str,
+) -> Option<&'a (usize, Class)> {
+    if module.is_empty() {
+        let here = candidates.iter().find(|(index, _)| *index == from);
+        return here.or_else(|| candidates.first().filter(|_| candidates.len() == 1));
+    }
+    let inner = format!(".{module}.");
+    let fits = |(index, _): &&(usize, Class), is_exact: bool| {
+        let whole = format!(".{}.", modules[*index]);
+        if is_exact {
+            whole.ends_with(&inner)
+        } else {
+            whole.contains(&inner)
+        }
+    };
+    let common = |(index, _): &&(usize, Class)| {
+        let pairs = modules[*index].bytes().zip(modules[from].bytes());
+        pairs.take_while(|(one, other)| one == other).count()
+    };
+    let exact = candidates.iter().filter(|found| fits(found, true));
+    exact.max_by_key(common).or_else(|| {
+        // A package hands on what is in its modules.
+        let mut inside = candidates.iter().filter(|found| fits(found, false));
+        inside.next().filter(|_| inside.next().is_none())
+    })
+}
+
 /// Finds the classes that descend from `BaseSettings` of pydantic and turns
 /// their fields into names of variables.
 fn resolve_classes(files: &mut [FileFacts], prefixes: &mut BTreeSet<String>) {
@@ -771,26 +1023,37 @@ fn resolve_classes(files: &mut [FileFacts], prefixes: &mut BTreeSet<String>) {
                 .push((index, class));
         }
     }
-    let ancestors = |start: &Class| {
-        let mut seen = HashSet::from([start.name.clone()]);
-        let mut waiting = start.bases.clone();
+    let modules: Vec<String> = files.iter().map(|file| module(&file.path)).collect();
+    let ancestors = |start: (usize, &Class)| {
+        let mut seen = HashSet::from([(start.0, start.1.name.clone())]);
+        let waits = |(index, class): (usize, &Class)| {
+            let bases = class.bases.iter().cloned();
+            bases.map(|base| (index, base)).collect::<Vec<_>>()
+        };
+        let mut waiting = waits(start);
         let mut found = Vec::new();
         let mut is_settings = false;
-        while let Some(name) = waiting.pop() {
+        while let Some((from, base)) = waiting.pop() {
+            let (module, name) = base.rsplit_once('.').unwrap_or(("", &base));
             is_settings |= name == BASE;
-            if !seen.insert(name.clone()) {
-                continue;
-            }
-            for (index, class) in classes.get(&name).into_iter().flatten() {
-                waiting.extend(class.bases.iter().cloned());
+            let candidates = classes.get(name).map_or(&[][..], Vec::as_slice);
+            if let Some((index, class)) = origin_of(candidates, &modules, from, module)
+                && seen.insert((*index, class.name.clone()))
+            {
+                waiting.extend(waits((*index, class)));
                 found.push((*index, class));
             }
         }
         (is_settings, found)
     };
+    let given: HashSet<(String, String)> = files
+        .iter_mut()
+        .flat_map(|file| std::mem::take(&mut file.facts.given))
+        .collect();
     let mut reads: Vec<(usize, Read)> = Vec::new();
     for (index, class) in classes.values().flatten() {
-        let (is_settings, inherited) = ancestors(class);
+        let start = class;
+        let (is_settings, inherited) = ancestors((*index, class));
         if !is_settings {
             continue;
         }
@@ -804,6 +1067,15 @@ fn resolve_classes(files: &mut [FileFacts], prefixes: &mut BTreeSet<String>) {
         let own = std::iter::once((*index, class));
         for (index, class) in own.chain(inherited) {
             for Field { read, is_alias } in &class.fields {
+                // `Settings(key=...)` needs no variable for the field.
+                let is_given = [read.name.as_str(), "*"]
+                    .iter()
+                    .any(|field| given.contains(&(start.name.clone(), (*field).to_owned())));
+                let need = if is_given {
+                    read.need.min(Need::Plain)
+                } else {
+                    read.need
+                };
                 let name = if *is_alias {
                     read.name.clone()
                 } else {
@@ -813,6 +1085,7 @@ fn resolve_classes(files: &mut [FileFacts], prefixes: &mut BTreeSet<String>) {
                     index,
                     Read {
                         name,
+                        need,
                         ..read.clone()
                     },
                 ));
@@ -820,7 +1093,9 @@ fn resolve_classes(files: &mut [FileFacts], prefixes: &mut BTreeSet<String>) {
         }
     }
     for (index, read) in reads {
-        files[index].facts.reads.push(read);
+        let facts = &mut files[index].facts;
+        facts.inferred.insert(read.name.clone());
+        facts.reads.push(read);
     }
 }
 
@@ -859,6 +1134,7 @@ mod tests {
         let example = |directory: &str| Example {
             path: format!("{directory}/.env.example"),
             directory: directory.to_owned(),
+            is_there: true,
         };
         let project = Project {
             examples: vec![example("docker"), example("apps/web"), example("a")],

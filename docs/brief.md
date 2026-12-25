@@ -77,7 +77,7 @@ Measured so far: in a Linux container with 4 cores the `check` takes 0.53 s (0.5
 | Arguments | Parsed into types before anything is read. A pattern for names matches in linear time |
 | Directory entries | Links to a directory are not followed, and a link to a file only when it is an env file. Devices, pipes and sockets are never opened. What git ignores is left out, except for env files |
 | File names | Any bytes. Control characters are escaped in text for people and in the comments of the example file, so a name cannot add a line to it |
-| Code, workflows and Compose files | Read as data, never run. Files over 4 MiB and files that are not text are left out, and `--verbose` or a message says so. Every scan takes time in proportion to the size, also for a million open brackets or quotes. YAML is read as events without building a tree, so aliases cannot grow |
+| Code, workflows and Compose files | Read as data, never run. Code and env files over 32 MiB make the run incomplete, with a message and exit code 3. Other files over 4 MiB and files that are not text are left out, and `--verbose` says so. Every scan takes time in proportion to the size, also for a million open brackets or quotes. YAML is read as events without building a tree, so aliases cannot grow |
 | Env files | Only names and lines leave the parser. A line that is not understood is reported by its number. Lines that may be a part of a value are shown only when another file has the name |
 | The example file that `example` adds to | Not written through a link, not into an open quote. It is locked, read again and written once at its end, so that a run that is stopped leaves all of the lines or none, two runs at once add each name once, and what another program added meanwhile stays |
 
@@ -87,19 +87,20 @@ Out of scope: a project that somebody made to hide a use from the tool. It is a 
 
 - **A fallback anywhere in a file covers the file.** Code that tests a variable in one line and uses it in the next is the most common pattern of all. The price is a use without a test further down that is not reported.
 - **"Unused" asks for more than no use.** The name must not occur in any code or configuration outside comments, because a wrong "unused" makes somebody delete a line that production needs. In Compose files and workflows it is only said about names that look like those of the project itself.
+- **Only what is certain fails a build.** A check that fails for what is right is switched off after a week. Most uses do not tell whether the program can do without the variable, so they are shown and do not fail, unless `--strict` asks for it. That nothing uses a variable never fails: no search can be sure of it.
 - **Undefined is decided by what is in the project.** A variable that is set on a server only is reported, and that is meant: somebody has to know about it. The example file is the place to say so.
-- **Private env files are read, and count as definitions but not as documentation.** What only one machine has is missing from the example.
+- **Private env files are read, and count for nothing.** What only one machine has is missing on the others, so the result is the same with and without the file. It is named behind the finding.
 - **A missing example file is no finding.** Without one, nothing is reported as undocumented.
 
 ## Deviations
 
-- **No streaming.** A file is read whole, because a use can depend on the end of the file. The limit per file keeps the memory small.
+- **No streaming.** A file is read whole, because a use can depend on the end of the file. The limit per file keeps the memory in bounds.
 
 ## Done
 
 - `check` finds what is planted in a project of every language and says nothing about the same project when it is clean.
 - Every example in [forms.md](forms.md) is run as a test.
-- On at least fifteen repositories that it has not seen, most findings of the first run are right, counted by hand and published.
+- On ten repositories that it has not seen, fewer than one in ten certain findings of the first run is wrong, counted by hand and published.
 - No output of any command contains a value of the test projects, shown by tests with secrets in every kind of file.
 - `example` followed by `check` leaves nothing undefined or undocumented except what only scripts use.
 - The budgets are met.

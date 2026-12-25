@@ -74,7 +74,11 @@ fn call(tokens: &Tokens<'_>, index: usize, facts: &mut Facts) {
         return;
     }
     let has_fallback = tokens.text(index) != "getenv" && tokens.arguments(index + 1).len() > 1;
-    let need = has_fallback.then_some(Need::Optional);
+    let need = if has_fallback {
+        Some(Need::Optional)
+    } else {
+        matches!(tokens.text(index), "getOrFail" | "getRequired").then_some(Need::Strict)
+    };
     let start = tokens.start_of_chain(index);
     tokens.add_key(facts, index + 2, (start, close + 1), need);
 }

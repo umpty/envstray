@@ -35,11 +35,23 @@ fn repeated_openings_take_linear_time() {
                 "def a(b):",
                 "'\\",
                 "os.environ[",
+                "f(os.environ['A']),",
+                "if a:\n",
             ],
         ),
         (
             "a.rb",
-            &["<<A ", "%w(", "\"#{", "<<A\n", "=begin", "ENV[", "/a"],
+            &[
+                "<<A ",
+                "%w(",
+                "\"#{",
+                "<<A\n",
+                "=begin",
+                "ENV[",
+                "/a",
+                "ENV['A'] || ",
+                "raise e if ENV['A']\n",
+            ],
         ),
         (
             "a.php",
@@ -71,6 +83,10 @@ fn repeated_openings_take_linear_time() {
                 "A=-----BEGIN \n",
                 "$",
                 "#A=",
+                "A={\n",
+                "A={}\n",
+                "A=$(\n",
+                "what\nA=\n",
             ],
         ),
         (
@@ -93,6 +109,21 @@ fn repeated_openings_take_linear_time() {
             assert!(time < PATIENCE, "{path} {opening:?} {time:?}");
         }
     }
+}
+
+#[test]
+fn many_places_of_one_name_take_linear_time() {
+    const COUNT: usize = 60_000;
+    let start = Instant::now();
+    let tree = Tree::new(&[
+        ("a.js", &"f(process.env.API_KEY)\n".repeat(COUNT)),
+        (".env", &"API_KEY=1\n".repeat(COUNT)),
+        ("b/.env.example", &"# API_KEY=1\n".repeat(COUNT)),
+        ("c.conf", &"API_KEY API_KEY ".repeat(COUNT)),
+        ("d.conf", &"API_KEY=$API_KEY\n".repeat(COUNT)),
+    ]);
+    assert_eq!(tree.run(&["check", "--quiet"]).code, Some(0));
+    assert!(start.elapsed() < PATIENCE, "{:?}", start.elapsed());
 }
 
 #[test]
@@ -124,18 +155,28 @@ fn files_that_are_no_text_are_left_out() {
 }
 
 #[test]
-fn a_very_large_file_is_left_out() {
+fn large_code_is_read_and_too_large_code_is_a_failure() {
     let mut code = "f(process.env.API_TOKEN)\n".to_owned();
     code.push_str(&"// data\n".repeat(600_000));
     let tree = Tree::new(&[("a.js", &code), ("data.json", &code)]);
-    let run = tree.run(&["check"]);
-    assert_eq!((run.code, run.stdout.as_str()), (Some(0), ""));
-    assert!(
-        run.stderr
-            .starts_with("envstray: a.js: too large, left out\n"),
-        "{}",
-        run.stderr
-    );
+    assert_eq!(tree.findings(&[]), ["undefined API_TOKEN"]);
+    let run = tree.run(&["check", "--verbose"]);
+    let expected = "envstray: data.json: too large, left out\n";
+    assert!(run.stderr.contains(expected), "{}", run.stderr);
+    let bundle = format!("f({});\n", "1, ".repeat(3000));
+    for (path, line, code) in [
+        ("a.py", "# data\n", Some(3)),
+        ("a.js", bundle.as_str(), Some(0)),
+    ] {
+        let tree = Tree::new(&[(path, &line.repeat(34_000_000 / line.len()))]);
+        let run = tree.run(&["check", "--quiet"]);
+        assert_eq!(run.code, code, "{path}");
+        assert_eq!(
+            run.stderr.contains("larger than 32 MiB"),
+            code == Some(3),
+            "{path}"
+        );
+    }
 }
 
 #[cfg(unix)]
@@ -157,7 +198,13 @@ fn links_and_devices_are_not_followed() {
     symlink(".env.b", tree.path(".env.c")).unwrap();
     // An env file is often kept elsewhere and linked, so it is read.
     symlink(outside.path("shared"), tree.path(".env")).unwrap();
-    assert_eq!(tree.findings(&["--ignore", "B"]), [""; 0]);
+    let run = tree.run(&["check", "--json", "--only", "undefined"]);
+    let shared = &run.json()[0];
+    assert_eq!(
+        (&shared["name"], &shared["definitions"][0]["path"]),
+        (&"SHARED".into(), &".env".into())
+    );
+    assert!(!run.stdout.contains("OUTSIDE"), "{}", run.stdout);
     let run = tree.run(&["check", "--json", "--only", "duplicate"]);
     assert_eq!(run.json().len(), 1, "{}", run.stdout);
 }

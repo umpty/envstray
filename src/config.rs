@@ -1,7 +1,7 @@
 //! Docker Compose files and CI workflows: where they define variables and
 //! where they use them.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use crate::read::{Facts, Need, Read, Set, is_loud_name, is_name};
 use crate::shell;
@@ -20,6 +20,8 @@ pub(crate) struct Definition {
     pub(crate) is_own: bool,
     /// Whether it may be a part of a value instead of a name.
     pub(crate) is_doubtful: bool,
+    /// Whether the same block gives it another value before.
+    pub(crate) is_changed: bool,
 }
 
 #[derive(Debug, Default)]
@@ -79,8 +81,10 @@ pub(crate) fn workflow(text: &str) -> Result<Config, Invalid> {
             .get(*root, "runs")
             .and_then(|runs| yaml.get(runs, "steps"))
         {
-            config.steps(&yaml, steps);
+            // Whoever uses the action may set more.
+            config.steps(&yaml, steps, None);
         }
+        let everywhere = names(&yaml, *root);
         let jobs = yaml.get(*root, "jobs");
         for job in jobs.map_or_default(|jobs| yaml.entries(jobs)) {
             config.env(&yaml, job.value, true);
@@ -94,7 +98,9 @@ pub(crate) fn workflow(text: &str) -> Result<Config, Invalid> {
                 }
             }
             if let Some(steps) = yaml.get(job.value, "steps") {
-                config.steps(&yaml, steps);
+                let mut shared = names(&yaml, job.value);
+                shared.extend(&everywhere);
+                config.steps(&yaml, steps, Some(&shared));
             }
         }
     }
@@ -130,19 +136,43 @@ impl Config {
         }
     }
 
-    fn steps(&mut self, yaml: &Yaml, steps: usize) {
-        for step in yaml.items(steps) {
+    /// `shared` has the variables that every step gets from the job.
+    fn steps(&mut self, yaml: &Yaml, steps: usize, shared: Option<&HashSet<&str>>) {
+        let steps = yaml.items(steps);
+        let of_steps: HashSet<&str> = steps.iter().flat_map(|step| names(yaml, *step)).collect();
+        for step in steps {
             let run = yaml.get(*step, "run").and_then(|run| yaml.scalar(run));
             self.env(yaml, *step, run.is_some());
+            let mut own = Facts::default();
             if let Some(run) = run {
-                script(run, &mut self.facts);
+                script(run, &mut own);
             }
+            if let Some(shared) = shared {
+                let mut used = own.reads.clone();
+                let mut in_expressions = Facts::default();
+                for scalar in yaml.scalars_in(*step) {
+                    expressions(scalar, &mut in_expressions);
+                }
+                used.extend(in_expressions.reads);
+                let has = names(yaml, *step);
+                self.facts
+                    .out_of_reach
+                    .extend(used.into_iter().filter(|read| {
+                        let name = read.name.as_str();
+                        of_steps.contains(name) && !has.contains(name) && !shared.contains(name)
+                    }));
+            }
+            self.facts.reads.append(&mut own.reads);
+            self.facts.sets.append(&mut own.sets);
         }
     }
 
     /// Reads `NAME: value` and `- NAME=value`.
     fn environment(&mut self, yaml: &Yaml, node: usize, is_own: bool) {
         let block = self.definitions.len();
+        let mut values: HashMap<&str, &str> = HashMap::new();
+        let mut is_changed =
+            |name, value| values.insert(name, value).is_some_and(|old| old != value);
         for entry in yaml.entries(node) {
             let value = yaml.scalar(entry.value);
             let is_missing = value.is_some_and(|value| matches!(value.text, "" | "~" | "null"));
@@ -154,14 +184,17 @@ impl Config {
             // A key may replace a merged one.
             let block = if entry.is_merged { usize::MAX } else { block };
             if !is_passed_on {
-                self.define(entry.key, entry.line, block, is_own);
+                let text = value.map_or("", |value| value.text);
+                let is_changed = !entry.is_merged && is_changed(entry.key, text);
+                self.define(entry.key, entry.line, block, is_own, is_changed);
             }
         }
         for item in yaml.items(node) {
             if let Some(Scalar { text, line }) = yaml.scalar(*item) {
                 match text.split_once('=') {
                     Some((name, value)) if !is_itself(name, value) => {
-                        self.define(name.trim(), line, block, is_own);
+                        let is_changed = is_changed(name.trim(), value.trim());
+                        self.define(name.trim(), line, block, is_own, is_changed);
                     }
                     Some(_) => {}
                     None => self.passed_on(text.trim(), line),
@@ -170,7 +203,7 @@ impl Config {
         }
     }
 
-    fn define(&mut self, name: &str, line: u32, block: usize, is_own: bool) {
+    fn define(&mut self, name: &str, line: u32, block: usize, is_own: bool, is_changed: bool) {
         if is_name(name) {
             self.definitions.push(Definition {
                 name: name.to_owned(),
@@ -178,6 +211,7 @@ impl Config {
                 block,
                 is_own,
                 is_doubtful: false,
+                is_changed,
             });
         }
     }
@@ -192,6 +226,13 @@ impl Config {
             });
         }
     }
+}
+
+/// The names in the `env` of a workflow, a job or a step.
+fn names(yaml: &Yaml, node: usize) -> HashSet<&str> {
+    let environment = yaml.get(node, "env");
+    let entries = environment.map_or_default(|environment| yaml.entries(environment));
+    entries.into_iter().map(|entry| entry.key).collect()
 }
 
 /// Whether `value` is `$NAME`, `${NAME}` or `${NAME:?message}`.

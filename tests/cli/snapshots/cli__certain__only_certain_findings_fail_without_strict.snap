@@ -1,0 +1,13 @@
+---
+source: tests/cli/certain.rs
+expression: run.stdout
+---
+Possibly missing
+  API_KEY  a.js:1
+
+Defined, no use found
+  OLD      .env.example:1
+  SAME     .env.example:2, .env.example:3
+
+Defined twice
+  SAME     .env.example:2, .env.example:3

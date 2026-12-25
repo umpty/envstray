@@ -1,5 +1,7 @@
 //! Python, with the libraries that read settings.
 
+use std::collections::HashMap;
+
 use super::tokens::Tokens;
 use super::{Class, Facts, Field, Need, Read, is_loud_name, is_name};
 
@@ -10,10 +12,13 @@ pub(super) fn read(tokens: &Tokens<'_>, facts: &mut Facts) {
             continue;
         };
         match word {
-            "class" => class(tokens, index, facts),
+            "class" => class(tokens, index, &names.imports, facts),
             "envvar" if tokens.text(index + 1) == "=" => flag(tokens, index + 2, facts),
-            "env" | "config" => settings(tokens, index, facts),
+            "env" | "config" => settings(tokens, index, names.has_library, facts),
             _ => {}
+        }
+        if word.starts_with(|first: char| first.is_ascii_uppercase()) {
+            made(tokens, index, facts);
         }
         let is_member = index > 1 && tokens.text(index - 1) == ".";
         if is_member && !names.modules.contains(&tokens.text(index - 2)) {
@@ -37,6 +42,11 @@ struct Names<'a> {
     modules: Vec<&'a str>,
     functions: Vec<&'a str>,
     environments: Vec<&'a str>,
+    /// What an imported name stands for, with its module.
+    imports: HashMap<&'a str, String>,
+    /// Whether `env("NAME")` comes from a library that fails without the
+    /// variable.
+    has_library: bool,
 }
 
 impl<'a> Names<'a> {
@@ -45,8 +55,18 @@ impl<'a> Names<'a> {
             modules: vec!["os"],
             functions: Vec::new(),
             environments: Vec::new(),
+            imports: HashMap::new(),
+            has_library: false,
         };
         for index in 0..tokens.len() {
+            if tokens.is_line_start(index) {
+                names.look_at_import(tokens, index);
+            }
+            names.has_library |=
+                matches!(
+                    tokens.text(index),
+                    "environ" | "environs" | "decouple" | "starlette"
+                ) && matches!(tokens.text(index.wrapping_sub(1)), "import" | "from");
             if tokens.are(index, &["import", "os", "as"]) {
                 names.modules.extend(tokens.word(index + 3));
             } else if tokens.are(index, &["from", "os", "import"]) {
@@ -64,6 +84,49 @@ impl<'a> Names<'a> {
             }
         }
         names
+    }
+
+    /// `import a.b as c` and `from .a import b as c, d`
+    fn look_at_import(&mut self, tokens: &Tokens<'a>, index: usize) {
+        let first = tokens.text(index);
+        if !matches!(first, "import" | "from") {
+            return;
+        }
+        let mut at = index + 1;
+        let mut module = String::new();
+        while tokens.text(at) == "."
+            || tokens
+                .word(at)
+                .is_some_and(|word| !matches!(word, "import" | "as"))
+        {
+            module.push_str(tokens.text(at));
+            at += 1;
+        }
+        let module = module.trim_start_matches('.');
+        if first == "import" {
+            if tokens.text(at) == "as" {
+                self.imports
+                    .extend(tokens.word(at + 1).map(|name| (name, module.to_owned())));
+            }
+            return;
+        }
+        at += 1;
+        let end = tokens.partner(at);
+        at += usize::from(end.is_some());
+        while let Some(name) = tokens.word(at) {
+            let is_renamed = tokens.text(at + 1) == "as";
+            let given = if is_renamed {
+                tokens.text(at + 2)
+            } else {
+                name
+            };
+            self.imports.insert(given, format!("{module}.{name}"));
+            at += if is_renamed { 3 } else { 1 };
+            if tokens.text(at) != "," {
+                return;
+            }
+            at += 1;
+        }
     }
 
     fn import(&mut self, tokens: &Tokens<'a>, from: usize) {
@@ -118,14 +181,19 @@ fn environment(tokens: &Tokens<'_>, start: usize, end: usize, facts: &mut Facts)
             }
             return;
         }
-        let need = Some(Need::Plain);
+        let need = Some(Need::Strict);
         tokens.add_key(facts, end + 1, (start, close + 1), need);
         return;
     }
     if tokens.text(end) != "." {
-        let name = start.checked_sub(2).and_then(|at| tokens.literal(at));
-        if let (Some(name), "in") = (name, tokens.text(start.saturating_sub(1))) {
-            tokens.add_read(facts, name, start, Need::Optional);
+        let Some(key) = start.checked_sub(2) else {
+            return;
+        };
+        if tokens.text(start - 1) == "in" {
+            match tokens.literal(key) {
+                Some(name) => tokens.add_read(facts, name, start, Need::Optional),
+                None => tokens.add_tested_parameter(facts, key),
+            }
         }
         return;
     }
@@ -171,13 +239,13 @@ fn flag(tokens: &Tokens<'_>, value: usize, facts: &mut Facts) {
 /// `env("NAME")`, `env.bool("NAME", default=False)` and `config("NAME")` of
 /// django-environ, environs, python-decouple and Starlette, and the defaults in
 /// `env = environ.Env(NAME=(bool, False))`.
-fn settings(tokens: &Tokens<'_>, index: usize, facts: &mut Facts) {
+fn settings(tokens: &Tokens<'_>, index: usize, has_library: bool, facts: &mut Facts) {
     if index > 1 && tokens.text(index - 1) == "." && tokens.text(index - 2) != "self" {
         return;
     }
     if tokens.text(index + 1) == "=" {
         let open = (index + 2..index + 6).find(|at| tokens.text(*at) == "(");
-        if let Some(open) = open.filter(|open| tokens.text(open - 1) == "Env") {
+        if let Some(open) = open.filter(|open| tokens.text(open - 1).ends_with("Env")) {
             for (from, _) in tokens.arguments(open) {
                 let name = tokens.text(from);
                 if tokens.text(from + 1) == "=" && is_loud_name(name) {
@@ -192,7 +260,8 @@ fn settings(tokens: &Tokens<'_>, index: usize, facts: &mut Facts) {
     } else {
         index + 1
     };
-    if tokens.text(open) != "(" {
+    // `env.get("NAME")` is a method of a dictionary, and of no library.
+    if tokens.text(open) != "(" || tokens.text(open - 1) == "get" {
         return;
     }
     let (Some(name), Some(close)) = (tokens.literal(open + 1), tokens.partner(open)) else {
@@ -208,15 +277,37 @@ fn settings(tokens: &Tokens<'_>, index: usize, facts: &mut Facts) {
     });
     let need = if has_default {
         Need::Optional
+    } else if has_library {
+        facts.inferred.insert(name.to_owned());
+        Need::Strict
     } else {
         tokens.need(index, close + 1)
     };
     tokens.add_read(facts, name, open, need);
 }
 
+/// `Settings(key=1)` and `Settings(**values)`, which may be a class for settings.
+fn made(tokens: &Tokens<'_>, index: usize, facts: &mut Facts) {
+    let is_defined_here = index > 0 && tokens.text(index - 1) == "class";
+    if tokens.text(index + 1) != "(" || is_defined_here {
+        return;
+    }
+    for (from, _) in tokens.arguments(index + 1) {
+        let field = if tokens.are(from, &["*", "*"]) {
+            "*"
+        } else if tokens.text(from + 1) == "=" {
+            tokens.text(from)
+        } else {
+            continue;
+        };
+        let class = tokens.text(index).to_owned();
+        facts.given.push((class, field.to_owned()));
+    }
+}
+
 /// The fields of a class, which pydantic reads from variables when the class
 /// turns out to descend from `BaseSettings`.
-fn class(tokens: &Tokens<'_>, index: usize, facts: &mut Facts) {
+fn class(tokens: &Tokens<'_>, index: usize, imports: &HashMap<&str, String>, facts: &mut Facts) {
     let Some(name) = tokens.word(index + 1) else {
         return;
     };
@@ -236,8 +327,16 @@ fn class(tokens: &Tokens<'_>, index: usize, facts: &mut Facts) {
     };
     let bases = bases
         .into_iter()
-        .filter_map(|(_, to)| tokens.word(to - 1))
-        .map(str::to_owned)
+        .filter(|(from, _)| tokens.word(*from).is_some())
+        .map(|(from, to)| {
+            let first = tokens.text(from);
+            let rest: String = (from + 1..to)
+                .map(|at| tokens.text(at))
+                .take_while(|text| *text != "[")
+                .collect();
+            let first = imports.get(first).map_or(first, String::as_str);
+            format!("{first}{rest}")
+        })
         .collect();
     let mut found = Class {
         name: name.to_owned(),
@@ -276,9 +375,7 @@ fn class(tokens: &Tokens<'_>, index: usize, facts: &mut Facts) {
                 }
             });
     }
-    if !found.fields.is_empty() || found.prefix.is_some() {
-        facts.classes.push(found);
-    }
+    facts.classes.push(found);
 }
 
 fn fields(tokens: &Tokens<'_>, at: usize, field: &str, class: &mut Class) {
@@ -309,7 +406,7 @@ fn fields(tokens: &Tokens<'_>, at: usize, field: &str, class: &mut Class) {
     let need = if has_default || names.len() > 1 {
         Need::Optional
     } else {
-        Need::Plain
+        Need::Strict
     };
     let line = tokens.line(at);
     let is_alias = !names.is_empty();

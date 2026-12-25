@@ -208,6 +208,21 @@ impl Yaml {
         }
     }
 
+    /// The texts in and below a node, without those that it only refers to.
+    pub(crate) fn scalars_in(&self, node: usize) -> Vec<Scalar<'_>> {
+        let mut found = Vec::new();
+        let mut waiting = vec![node];
+        while let Some(node) = waiting.pop() {
+            match &self.nodes[node].content {
+                Content::Map(entries) => waiting.extend(entries.iter().map(|(_, value)| *value)),
+                Content::List(items) => waiting.extend(items),
+                Content::Scalar { .. } => found.extend(self.scalar(node)),
+                Content::Alias(_) => {}
+            }
+        }
+        found
+    }
+
     /// Every text in the document, keys included.
     pub(crate) fn scalars(&self) -> impl Iterator<Item = Scalar<'_>> {
         (0..self.nodes.len())

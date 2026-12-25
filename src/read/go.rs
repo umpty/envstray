@@ -1,11 +1,12 @@
 //! Go, with struct tags and the usual libraries for flags and settings.
 
 use super::tokens::Tokens;
-use super::{Facts, Need, is_name};
+use super::{Facts, Need, Set, is_loud_name, is_name};
 
 pub(super) fn read(tokens: &Tokens<'_>, facts: &mut Facts) {
     for index in 0..tokens.len() {
         if let Some(text) = tokens.literal(index) {
+            entry(tokens, index, text, facts);
             if text.contains("env") && text.contains(":\"") {
                 tag(tokens, index, text, facts);
             }
@@ -26,10 +27,14 @@ pub(super) fn read(tokens: &Tokens<'_>, facts: &mut Facts) {
                 let need = lookup_need(tokens, close + 1);
                 tokens.add_key(facts, key, (start, close + 1), Some(need));
             }
-            "Setenv" => {
-                if let Some(name) = tokens.literal(key) {
-                    tokens.add_set(facts, name, index);
-                }
+            "Setenv" => set(tokens, key, facts),
+            // `fmt.Sprintf("%s=%s", name, value)`
+            "Sprintf"
+                if tokens
+                    .literal(key)
+                    .is_some_and(|text| text.starts_with("%s=")) =>
+            {
+                set(tokens, key + 2, facts);
             }
             "ExpandEnv" => {
                 let text = tokens.literal(key).unwrap_or_default();
@@ -52,16 +57,13 @@ pub(super) fn read(tokens: &Tokens<'_>, facts: &mut Facts) {
                         .prefixes
                         .push(format!("{}_", prefix.to_ascii_uppercase()));
                 }
-                facts.maps_fields = true;
             }
-            "AutomaticEnv" => facts.maps_fields = true,
             "Process" | "MustProcess" if package == "envconfig" => {
                 if let Some(prefix) = tokens.literal(key).filter(|prefix| !prefix.is_empty()) {
                     facts
                         .prefixes
                         .push(format!("{}_", prefix.to_ascii_uppercase()));
                 }
-                facts.maps_fields = true;
             }
             _ => {}
         }
@@ -82,6 +84,37 @@ pub(super) fn read(tokens: &Tokens<'_>, facts: &mut Facts) {
     }
 }
 
+/// Notes that the variable named at `at` is given a value.
+fn set(tokens: &Tokens<'_>, at: usize, facts: &mut Facts) {
+    if let Some(name) = tokens.literal(at) {
+        tokens.add_set(facts, name, at);
+        return;
+    }
+    // The last word of `package.Name`.
+    let last = (at..at + 6)
+        .step_by(2)
+        .take_while(|at| tokens.word(*at).is_some())
+        .find(|at| tokens.text(at + 1) != ".");
+    if let Some(name) = last.and_then(|at| tokens.word(at)) {
+        facts.sets_by_constant.push(Set {
+            name: name.to_owned(),
+            line: tokens.line(at),
+        });
+    }
+}
+
+/// `"NAME=value"` and `Name + "=" + value` in the environment of a command.
+fn entry(tokens: &Tokens<'_>, index: usize, text: &str, facts: &mut Facts) {
+    let Some((name, _)) = text.split_once('=') else {
+        return;
+    };
+    if is_loud_name(name) {
+        tokens.add_set(facts, name, index);
+    } else if name.is_empty() && index > 1 && tokens.text(index - 1) == "+" {
+        set(tokens, index - 2, facts);
+    }
+}
+
 fn list(tokens: &Tokens<'_>, at: usize, facts: &mut Facts) {
     if let Some(name) = tokens.literal(at) {
         tokens.add_read(facts, name, at, Need::Optional);
@@ -97,11 +130,8 @@ fn lookup_need(tokens: &Tokens<'_>, end: usize) -> Need {
         end
     };
     let at = if tokens.text(at) == "if" { at + 1 } else { at };
-    if tokens.text(at) == "!" && tokens.stops_after(at) {
-        Need::Required
-    } else {
-        Need::Optional
-    }
+    let stop = (tokens.text(at) == "!").then(|| tokens.stop_after(at));
+    stop.flatten().unwrap_or(Need::Optional)
 }
 
 /// Reads a struct tag such as `env:"NAME,required" envDefault:"1"`.
@@ -120,9 +150,6 @@ fn tag(tokens: &Tokens<'_>, index: usize, text: &str, facts: &mut Facts) {
         None
     };
     let Some(content) = value("env").or_else(|| value("envconfig")) else {
-        if value("envPrefix").is_some() {
-            facts.maps_fields = true;
-        }
         return;
     };
     let mut parts = content.split(',').map(str::trim);

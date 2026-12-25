@@ -1,11 +1,11 @@
 //! Completes the example files with the names that are missing from them.
 
 use std::collections::BTreeMap;
-use std::fs::{File, OpenOptions};
+use std::fs::{File, Metadata, OpenOptions};
 use std::io::{self, Read as _, Write as _};
 use std::path::Path;
 
-use crate::check::{Finding, Problem as Wrong};
+use crate::check::{Finding, Problem as Wrong, Rules, check};
 use crate::env_file;
 use crate::problem::{Problem, escape};
 use crate::project::Project;
@@ -32,21 +32,33 @@ pub struct Missing {
     pub is_optional: bool,
 }
 
-/// Decides which names go into which file.
-pub fn plan(project: &Project, findings: &[Finding]) -> Vec<Addition> {
+/// Decides which names go into which file. A file that is not there yet is
+/// planned as if it were, so that a second run finds nothing more.
+pub fn plan(project: &mut Project, rules: &Rules) -> Vec<Addition> {
+    if project.examples.is_empty() {
+        project.plan_example(DEFAULT);
+    }
+    let additions = additions(project, &check(project, rules).findings);
+    let has_new = |project: &Project| project.examples.iter().any(|example| !example.is_there);
+    if additions.iter().all(|addition| addition.is_there) || has_new(project) {
+        return additions;
+    }
+    project.plan_example(DEFAULT);
+    self::additions(project, &check(project, rules).findings)
+}
+
+fn additions(project: &Project, findings: &[Finding]) -> Vec<Addition> {
     let mut files: BTreeMap<(String, bool), BTreeMap<String, Missing>> = BTreeMap::new();
     let missing = findings.iter().filter(|finding| {
         matches!(finding.problem, Wrong::Undefined | Wrong::Undocumented) && !finding.is_for_scripts
     });
     for finding in missing {
         for found in &finding.uses {
-            let nearest = match &finding.example {
-                Some(example) => Some(example),
-                None => project
-                    .nearest_example(&found.path)
-                    .map(|example| &example.path),
-            };
-            let file = nearest.map_or((DEFAULT.to_owned(), false), |path| (path.clone(), true));
+            let file = project
+                .nearest_example(&found.path)
+                .map_or((DEFAULT.to_owned(), false), |example| {
+                    (example.path.clone(), example.is_there)
+                });
             let names = files.entry(file).or_default();
             names
                 .entry(finding.name.clone())
@@ -69,11 +81,26 @@ pub fn plan(project: &Project, findings: &[Finding]) -> Vec<Addition> {
 
 /// Appends the names to their file, or makes it. What is in the file stays as
 /// it is, with its owner, its permissions and its other names. Returns the names
-/// that were added: one that another program added meanwhile is left out.
-pub fn write(root: &Path, addition: &Addition) -> Result<Vec<Missing>, Problem> {
+/// that were added: one that another program added meanwhile is left out. A dry
+/// run does everything but the last step, so it fails where the real one does.
+pub fn write(root: &Path, addition: &Addition, is_dry: bool) -> Result<Vec<Missing>, Problem> {
     let path = root.join(&addition.path);
     let unwritable = |error| Problem::Unwritable(addition.path.clone(), error);
+    let there = path.symlink_metadata();
+    if there.as_ref().is_ok_and(Metadata::is_symlink) {
+        return Err(Problem::Link(addition.path.clone()));
+    }
     if !addition.is_there {
+        if is_dry {
+            return match (there, root.metadata()) {
+                (Ok(_), _) => Err(unwritable(io::ErrorKind::AlreadyExists.into())),
+                (_, Ok(directory)) if directory.permissions().readonly() => {
+                    Err(unwritable(io::ErrorKind::PermissionDenied.into()))
+                }
+                (_, Err(error)) => Err(unwritable(error)),
+                _ => Ok(addition.names.clone()),
+            };
+        }
         let mut file = OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -83,12 +110,6 @@ pub fn write(root: &Path, addition: &Addition) -> Result<Vec<Missing>, Problem> 
         file.write_all(text.trim_start().as_bytes())
             .map_err(unwritable)?;
         return Ok(addition.names.clone());
-    }
-    let is_link = path
-        .symlink_metadata()
-        .is_ok_and(|found| found.is_symlink());
-    if is_link {
-        return Err(Problem::Outside(addition.path.clone()));
     }
     let mut file = OpenOptions::new()
         .read(true)
@@ -114,7 +135,7 @@ pub fn write(root: &Path, addition: &Addition) -> Result<Vec<Missing>, Problem> 
         .filter(|name| !there.contains(&name.name))
         .cloned()
         .collect();
-    if names.is_empty() {
+    if names.is_empty() || is_dry {
         return Ok(names);
     }
     let is_windows = memchr::memmem::find(&content, b"\r\n").is_some();

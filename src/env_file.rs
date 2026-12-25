@@ -7,6 +7,8 @@
 //! a value can also look like a name. [`EnvFile::used`] and the entries that are
 //! doubtful may be that, so nobody may see them unless another file has the name.
 
+use std::collections::HashMap;
+
 use crate::read::is_name;
 use crate::source::Source;
 
@@ -37,6 +39,8 @@ pub struct Entry {
     pub line: u32,
     /// Whether it may be a part of a value instead of a name.
     pub is_doubtful: bool,
+    /// Whether the file gives the name another value before.
+    pub is_changed: bool,
 }
 
 /// How far the next lines can be trusted to be lines of their own.
@@ -52,6 +56,7 @@ struct Doubt {
 pub fn parse(source: &Source) -> EnvFile {
     let mut file = EnvFile::default();
     let mut doubt = Doubt::default();
+    let mut values: HashMap<&str, &str> = HashMap::new();
     let text = source.text();
     let last_end = text.rfind(END).unwrap_or_default();
     let mut at = 0;
@@ -74,6 +79,7 @@ pub fn parse(source: &Source) -> EnvFile {
                     name: name.to_owned(),
                     line,
                     is_doubtful: false,
+                    is_changed: false,
                 });
             }
         } else if content.starts_with(BEGIN) {
@@ -92,10 +98,13 @@ pub fn parse(source: &Source) -> EnvFile {
             let value = Value::read(text, start, end, last_end, doubt.is_lasting);
             next = value.end;
             let looks_encoded = looks_encoded(name, value.text);
+            let plain = without_comment(value.text);
+            let before = values.insert(name, plain);
             file.entries.push(Entry {
                 name: name.to_owned(),
                 line,
                 is_doubtful: doubt.is_lasting || is_after || looks_encoded,
+                is_changed: before.is_some_and(|before| before != plain),
             });
             if value.is_open {
                 file.open.push(line);
@@ -106,6 +115,7 @@ pub fn parse(source: &Source) -> EnvFile {
                         name: name.to_owned(),
                         line: source.line(start + at),
                         is_doubtful: true,
+                        is_changed: false,
                     }));
             }
             doubt.is_lasting |= value.is_open || value.is_unfinished;
@@ -118,6 +128,7 @@ pub fn parse(source: &Source) -> EnvFile {
                     name: name.to_owned(),
                     line,
                     is_doubtful: false,
+                    is_changed: false,
                 });
             } else {
                 file.unclear.push(line);
@@ -246,6 +257,11 @@ impl<'a> Value<'a> {
             },
         }
     }
+}
+
+fn without_comment(value: &str) -> &str {
+    let end = value.find(" #").unwrap_or(value.len());
+    value[..end].trim()
 }
 
 /// Whether as many brackets are closed as were opened.

@@ -19,7 +19,7 @@ fn reports_each_problem_with_its_places() {
     insta::assert_snapshot!(run.stdout);
     assert_eq!(
         run.stderr,
-        "envstray: 5 problems with 6 variables in 5 files\n"
+        "envstray: 1 certain and 4 possible problems with 6 variables in 5 files\n"
     );
     assert_eq!(run.code, Some(1));
 }
@@ -56,12 +56,12 @@ fn json_has_every_field() {
     ]);
     let run = tree.run(&["check", "--json", "--optional", "--quiet"]);
     let expected = [
-        r#"{"problem":"undefined","name":"OTHERS_ID","optional":true,"uses":[{"path":"b.js","line":2}],"definitions":[],"example":null,"similar":null}"#,
-        r#"{"problem":"undocumented","name":"API_TOKEN","optional":false,"uses":[{"path":"a.js","line":1}],"definitions":[{"path":"compose.yaml","line":4}],"example":".env.example","similar":null}"#,
+        r#"{"problem":"undefined","name":"OTHERS_ID","certain":false,"optional":true,"uses":[{"path":"b.js","line":2}],"definitions":[],"example":null,"similar":null}"#,
+        r#"{"problem":"undocumented","name":"API_TOKEN","certain":false,"optional":false,"uses":[{"path":"a.js","line":1}],"definitions":[{"path":"compose.yaml","line":4}],"example":".env.example","similar":null}"#,
         "",
     ];
     assert_eq!(run.stdout, expected.join("\n"));
-    assert_eq!((run.code, run.stderr.as_str()), (Some(1), ""));
+    assert_eq!((run.code, run.stderr.as_str()), (Some(0), ""));
 }
 
 #[test]
@@ -97,7 +97,7 @@ fn options_choose_what_is_reported() {
     let run = tree.run(&["check", "--only", "undefined"]);
     assert_eq!(
         run.stderr,
-        "envstray: 2 problems with 4 variables in 3 files\nenvstray: 1 variable with a fallback left out, --optional shows them\n"
+        "envstray: 2 possible problems with 4 variables in 3 files\nenvstray: 1 variable with a fallback left out, --optional shows them\n"
     );
     assert_eq!(tree.findings(&["legacy"]), ["undefined LEGACY_ID"]);
 }
@@ -135,7 +135,10 @@ fn each_part_of_a_monorepo_has_its_own_example() {
     let run = tree.run(&["check", "--json"]);
     let findings = run.json();
     assert_eq!(findings.len(), 1, "{findings:?}");
-    assert_eq!(findings[0]["example"], "apps/api/.env.example");
+    // The one of another program is no help here.
+    assert_eq!(findings[0]["problem"], "undefined");
+    let definition = &findings[0]["definitions"][0]["path"];
+    assert_eq!(definition, "apps/web/.env.example");
     assert_eq!(findings[0]["uses"][0]["path"], "apps/api/a.js");
 }
 
@@ -149,8 +152,8 @@ fn an_env_file_in_git_documents_but_a_private_one_does_not() {
     ];
     for (name, expected) in [
         (".env.production", vec![]),
-        (".env", vec!["undocumented API_TOKEN"]),
-        (".env.production.local", vec!["undocumented API_TOKEN"]),
+        (".env", vec!["undefined API_TOKEN"]),
+        (".env.production.local", vec!["undefined API_TOKEN"]),
         (".env.test", vec!["undocumented API_TOKEN"]),
     ] {
         let tree = Tree::new(&files);

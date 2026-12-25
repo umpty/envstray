@@ -11,7 +11,19 @@ pub(super) struct Tokens<'a> {
     source: &'a Source,
     list: &'a [Token<'a>],
     partners: Vec<usize>,
+    /// The innermost bracket that is open at each token.
+    around: Vec<usize>,
+    /// The lines of a language in which the indentation has a meaning.
+    lines: Vec<Line>,
     functions: Vec<Function<'a>>,
+}
+
+/// A line that begins a statement.
+struct Line {
+    start: usize,
+    column: usize,
+    /// The line of the block that it is in.
+    parent: usize,
 }
 
 struct Function<'a> {
@@ -49,6 +61,8 @@ const CLOSE_BY: usize = 14;
 const ASKS: [&str; 7] = [
     "present", "blank", "nil", "presence", "is_empty", "is_none", "is_some",
 ];
+/// How many blocks around a read are looked at.
+const DEPTH: usize = 40;
 /// How far a local name is followed.
 const FUNCTION: usize = 250;
 
@@ -59,8 +73,14 @@ impl<'a> Tokens<'a> {
             source,
             list,
             partners: partners(list),
+            around: Vec::new(),
+            lines: Vec::new(),
             functions: Vec::new(),
         };
+        tokens.around = tokens.find_brackets_around();
+        if tokens.has_word_operators() {
+            tokens.lines = tokens.find_lines();
+        }
         tokens.functions = tokens.find_functions();
         tokens
     }
@@ -189,6 +209,7 @@ impl<'a> Tokens<'a> {
     }
 
     pub(super) fn add_read(&self, facts: &mut Facts, name: &str, at: usize, need: Need) {
+        let need = self.need_in_context(at, need);
         if is_loud_name(name) && name.ends_with('_') {
             facts.prefixes.push(name.to_owned());
         } else if is_name(name) {
@@ -219,6 +240,7 @@ impl<'a> Tokens<'a> {
         need: Option<Need>,
     ) {
         let need = need.unwrap_or_else(|| self.need(start, end));
+        let need = self.need_in_context(start, need);
         match self.key(key) {
             Key::Name(name) => self.add_read(facts, name, key, need),
             Key::Word(word) => {
@@ -249,6 +271,22 @@ impl<'a> Tokens<'a> {
                 }
             }
             Key::Other => {}
+        }
+    }
+
+    /// Notes that a function tests whether the variable named by its parameter at
+    /// `at` is there.
+    pub(super) fn add_tested_parameter(&self, facts: &mut Facts, at: usize) {
+        let word = self.text(at);
+        if let Some((function, argument)) = self.parameter(at, word) {
+            facts.helpers.push(Helper {
+                function: function.name.to_owned(),
+                argument,
+                through: None,
+                has_fallback: has_fallback(function, argument),
+                passes_more: false,
+                need: Need::Optional,
+            });
         }
     }
 
@@ -340,7 +378,337 @@ impl<'a> Tokens<'a> {
     pub(super) fn need(&self, start: usize, end: usize) -> Need {
         let (need, start, end) = self.need_of_tested(start, end);
         need.or_else(|| self.need_of_assigned(start, end))
+            .or_else(|| self.has_fallback_around(start).then_some(Need::Optional))
             .unwrap_or(Need::Plain)
+    }
+
+    /// Whether brackets around the value have a fallback after them, as in
+    /// `(if small then 1 else ENV["SIZE"] end) || 5`.
+    fn has_fallback_around(&self, start: usize) -> bool {
+        let mut at = start;
+        for _ in 0..DEPTH {
+            let Some(open) = self.bracket_around(at).filter(|at| self.text(*at) == "(") else {
+                return false;
+            };
+            let after = self.partner(open).map_or(open, |close| close + 1);
+            let is_operator = ["||", "??"]
+                .iter()
+                .any(|sign| self.is_operator(after, sign));
+            if is_operator || self.has_word_operators() && self.text(after) == "or" {
+                return true;
+            }
+            at = open;
+        }
+        false
+    }
+
+    /// A read that fails only stops the program when the program gets there. One
+    /// in a branch is no more than a plain use.
+    fn need_in_context(&self, at: usize, need: Need) -> Need {
+        let is_conditional = need == Need::Strict && self.is_alternative(at)
+            || need > Need::Plain && (self.is_in_branch(at) || self.is_after_switch(at));
+        if is_conditional { Need::Plain } else { need }
+    }
+
+    /// Whether other parts of the statement decide if the value at `at` is read.
+    fn is_alternative(&self, at: usize) -> bool {
+        let begin = self.statement_start(at);
+        let mut before = at;
+        // Behind a comma is another argument, which decides nothing.
+        let mut is_beside = false;
+        let is_before = loop {
+            let Some(next) = before.checked_sub(1).filter(|next| *next >= begin) else {
+                break false;
+            };
+            before = next;
+            if let Some(open) = self.partner(next).filter(|open| *open < next) {
+                before = open;
+                continue;
+            }
+            match self.text(next) {
+                "(" | "[" => is_beside = false,
+                "{" | "}" | ";" => break false,
+                "," => is_beside = true,
+                _ if is_beside => {}
+                "then" | "else" => break true,
+                "or" | "and" if self.has_word_operators() => break true,
+                "?" if !matches!(self.text(next + 1), "." | "(" | ")") => break true,
+                _ => {
+                    let decides = ["||", "??", "&&"]
+                        .iter()
+                        .any(|sign| self.is_operator(next, sign));
+                    if decides {
+                        break true;
+                    }
+                }
+            }
+        };
+        is_before || self.has_word_operators() && self.has_condition_behind(at)
+    }
+
+    /// Whether `at` is the first part of `ENV.fetch("A") if b` or of
+    /// `os.environ["A"] if b else c`, also through brackets.
+    fn has_condition_behind(&self, at: usize) -> bool {
+        let mut around = self.bracket_around(at);
+        let mut next = at + 1;
+        for _ in 0..2 * NEAR {
+            // An argument that ends tells nothing about the call around it.
+            let is_end = around.is_some() && self.text(next) == ",";
+            if is_end || around.is_some_and(|open| self.partner(open) == Some(next)) {
+                let Some(open) = around else {
+                    return false;
+                };
+                next = self.partner(open).unwrap_or(self.len()) + 1;
+                around = self.bracket_around(open);
+                continue;
+            }
+            if next >= self.len() || around.is_none() && self.is_line_start(next) {
+                return false;
+            }
+            if matches!(self.text(next), "if" | "unless") {
+                return true;
+            }
+            next = self.partner(next).filter(|end| *end > next).unwrap_or(next) + 1;
+        }
+        false
+    }
+
+    /// Whether the function has left before the token at `index` in another mode,
+    /// as after `if (mode !== "s3") return`.
+    fn is_after_switch(&self, index: usize) -> bool {
+        const FAR: usize = 400;
+        /// How many blocks further out it looks, inside the same function.
+        const OUTWARD: usize = 4;
+        /// Whether a condition asks for a mode: it compares something with a text
+        /// or looks at another variable.
+        fn is_about_mode(tokens: &Tokens<'_>, from: usize, to: usize) -> bool {
+            (from..to).any(|at| {
+                let is_compared = ["==", "!="].iter().any(|sign| tokens.is_operator(at, sign))
+                    && (at + 2..at + 4)
+                        .any(|at| tokens.literal(at).is_some_and(|text| !text.is_empty()));
+                let text = tokens.text(at);
+                // `if (process.env.URL) return` needs no other variable then.
+                is_compared
+                    || matches!(text, "env" | "ENV" | "environ" | "getenv" | "Getenv")
+                    || text.to_ascii_lowercase().contains("enabled")
+            })
+        }
+        let returns = |from: usize, to: usize| {
+            (from..to.min(from + NEAR)).any(|at| self.text(at) == "return")
+        };
+        if self.has_word_operators() {
+            let is_left = |line: usize| {
+                let end = |line: usize| {
+                    self.lines
+                        .get(line + 1)
+                        .map_or(self.len(), |next| next.start)
+                };
+                let (start, stop) = (self.lines[line].start, end(line));
+                let is_left = match self.text(start) {
+                    "if" | "unless" => returns(stop, end(line + 1)),
+                    "return" => (start..stop).any(|at| matches!(self.text(at), "if" | "unless")),
+                    _ => false,
+                };
+                is_left && is_about_mode(self, start, stop)
+            };
+            let after = self.lines.partition_point(|line| line.start <= index);
+            let mut own = after.checked_sub(1).unwrap_or(NONE);
+            for _ in 0..OUTWARD {
+                let Some(line) = self
+                    .lines
+                    .get(own)
+                    .filter(|line| self.text(line.start) != "def")
+                else {
+                    return false;
+                };
+                let found = (own.saturating_sub(NEAR)..own)
+                    .filter(|other| self.lines[*other].parent == line.parent)
+                    .any(is_left);
+                if found {
+                    return true;
+                }
+                own = line.parent;
+            }
+            return false;
+        }
+        let mut at = index;
+        for _ in 0..OUTWARD {
+            let begin = self.bracket_around(at).unwrap_or_default();
+            let last = at;
+            while at > begin + 1 && at + FAR > last {
+                at -= 1;
+                let open = self.partner(at).filter(|open| *open < at);
+                // The condition before `{ return }` or `return`.
+                let condition = match (self.text(at), open) {
+                    ("}", Some(open)) if returns(open, at) => open.checked_sub(1),
+                    ("return", _) => at.checked_sub(1),
+                    _ => None,
+                };
+                let start = condition.and_then(|end| self.partner(end));
+                if let (Some(start), Some(end)) = (start, condition)
+                    && start > 0
+                    && self.text(start - 1) == "if"
+                    && is_about_mode(self, start, end)
+                {
+                    return true;
+                }
+                at = open.unwrap_or(at);
+            }
+            if begin == 0 || self.begins_function(begin) {
+                return false;
+            }
+            at = begin;
+        }
+        false
+    }
+
+    /// Whether the brace at `open` begins the body of a function with a name.
+    fn begins_function(&self, open: usize) -> bool {
+        let after = self
+            .functions
+            .partition_point(|function| function.body <= open);
+        let mut around = self.functions[..after].iter().rev().take(NEAR);
+        self.partner(open)
+            .is_some_and(|end| around.any(|function| function.end == end))
+    }
+
+    /// Where the statement around `index` begins, or a place not too far before.
+    fn statement_start(&self, index: usize) -> usize {
+        let begin = index.saturating_sub(2 * NEAR);
+        if self.has_word_operators() {
+            let after = self.lines.partition_point(|line| line.start <= index);
+            let line = after.checked_sub(1).map(|line| self.lines[line].start);
+            return line.unwrap_or_default().max(begin);
+        }
+        (begin..index)
+            .rev()
+            .take_while(|at| !matches!(self.text(*at), ";" | "{" | "}"))
+            .last()
+            .unwrap_or(index)
+    }
+
+    /// Whether the token at `index` is in a block that does not always run.
+    fn is_in_branch(&self, index: usize) -> bool {
+        let mut at = index;
+        for _ in 0..DEPTH {
+            let Some(open) = self.bracket_around(at) else {
+                break;
+            };
+            let word = open.checked_sub(1).map_or("", |before| self.text(before));
+            let is_branch = match self.text(open) {
+                "{" => self.opens_branch(open),
+                "(" => matches!(word, "unwrap_or_else" | "or_else" | "map_or_else"),
+                _ => false,
+            };
+            if is_branch {
+                return true;
+            }
+            at = open;
+        }
+        let after = self.lines.partition_point(|line| line.start <= index);
+        let mut line = after
+            .checked_sub(1)
+            .map_or(NONE, |line| self.lines[line].parent);
+        for _ in 0..DEPTH {
+            let Some(Line { start, parent, .. }) = self.lines.get(line) else {
+                return false;
+            };
+            let is_branch = (*start..*start + 4).any(|at| {
+                let is_first = at == *start || self.text(at.saturating_sub(1)) == "=";
+                is_first
+                    && matches!(
+                        self.text(at),
+                        "if" | "elif"
+                            | "elsif"
+                            | "else"
+                            | "unless"
+                            | "case"
+                            | "when"
+                            | "try"
+                            | "except"
+                            | "rescue"
+                            | "while"
+                            | "match"
+                    )
+            });
+            // `if __name__ == "__main__":` is where a program begins.
+            if is_branch && self.text(start + 1) != "__name__" {
+                return true;
+            }
+            line = *parent;
+        }
+        false
+    }
+
+    /// Whether the brace at `open` begins the body of an `if`, a `case` or the
+    /// like, or the block after `ENV.fetch("NAME")`.
+    fn opens_branch(&self, open: usize) -> bool {
+        let mut at = open;
+        while at > 0 && at + NEAR > open {
+            at -= 1;
+            match self.text(at) {
+                ";" | "{" | "}" | "(" | "[" | "function" | "func" | "fn" | "class" | "return" => {
+                    return false;
+                }
+                "=" if matches!(self.language, Language::JavaScript | Language::Php) => {
+                    return false;
+                }
+                "if" | "else" | "switch" | "case" | "match" | "catch" | "try" | "unless"
+                | "select" | "fetch" => return true,
+                ")" | "]" => at = self.partner(at).unwrap_or(at),
+                _ => {}
+            }
+        }
+        false
+    }
+
+    fn bracket_around(&self, index: usize) -> Option<usize> {
+        self.around.get(index).copied().filter(|open| *open != NONE)
+    }
+
+    fn find_brackets_around(&self) -> Vec<usize> {
+        let mut open: Vec<usize> = Vec::new();
+        (0..self.len())
+            .map(|index| {
+                let partner = self.partner(index);
+                if partner.is_some_and(|partner| partner < index) {
+                    while open.pop().is_some_and(|last| Some(last) != partner) {}
+                }
+                let around = open.last().copied().unwrap_or(NONE);
+                if partner.is_some_and(|partner| partner > index) {
+                    open.push(index);
+                }
+                around
+            })
+            .collect()
+    }
+
+    fn find_lines(&self) -> Vec<Line> {
+        let mut lines: Vec<Line> = Vec::new();
+        let mut open: Vec<usize> = Vec::new();
+        for start in 0..self.len() {
+            let is_continued = self
+                .bracket_around(start)
+                .is_some_and(|open| self.text(open) != "{" || self.language == Language::Python);
+            if !self.is_line_start(start) || is_continued {
+                continue;
+            }
+            let column = self.column(start);
+            while open
+                .last()
+                .is_some_and(|last| lines[*last].column >= column)
+            {
+                open.pop();
+            }
+            let parent = open.last().copied().unwrap_or(NONE);
+            open.push(lines.len());
+            lines.push(Line {
+                start,
+                column,
+                parent,
+            });
+        }
+        lines
     }
 
     /// Looks at the test that the value is a part of, if any, and returns the
@@ -489,10 +857,21 @@ impl<'a> Tokens<'a> {
             )
     }
 
+    /// The need for a value that is asked whether it is there, as in
+    /// `value.blank?`.
+    pub(super) fn need_of_asked(&self, start: usize, end: usize) -> Need {
+        self.guard(start, end).unwrap_or(Need::Optional)
+    }
+
     /// Required when the value is in a condition that stops the program without
     /// it, as in `if (!value) throw`.
     fn guard(&self, start: usize, end: usize) -> Option<Need> {
-        let begin = start.saturating_sub(NEAR);
+        let begin = if self.has_word_operators() {
+            // The line before is a statement of its own.
+            self.statement_start(start)
+        } else {
+            start.saturating_sub(NEAR)
+        };
         let condition = (begin..start)
             .rev()
             .take_while(|at| {
@@ -517,17 +896,49 @@ impl<'a> Tokens<'a> {
         if is_joined && !is_unless {
             return None;
         }
-        let is_required = if self.language == Language::Ruby && !self.is_line_start(condition) {
+        if self.language == Language::Ruby && !self.is_line_start(condition) {
             // `raise "no name" unless ENV["NAME"]`
-            let line = self.line(condition);
-            let first = (begin..condition).find(|at| self.line(*at) == line);
-            first.is_some_and(|first| {
-                matches!(self.text(first), "raise" | "abort" | "fail" | "exit")
-            })
+            let is_required = matches!(self.text(begin), "raise" | "abort" | "fail" | "exit")
+                && !self.is_passed_on(begin + 1, condition);
+            is_required.then(|| self.need_of_error(begin))
         } else {
-            self.stops_after(end)
-        };
-        is_required.then_some(Need::Required)
+            self.stop_after(end)
+        }
+    }
+
+    /// What the error at `stop` says. One that names a feature as not available
+    /// is there for a program that runs without the variable.
+    fn need_of_error(&self, stop: usize) -> Need {
+        let is_about_feature = (stop..stop + CLOSE_BY).any(|at| {
+            let text = self.text(at).to_ascii_lowercase();
+            [
+                "forbidden",
+                "unavailable",
+                "disabled",
+                "notimplemented",
+                "badrequest",
+                "notfound",
+                "not_found",
+                "unauthorized",
+            ]
+            .iter()
+            .any(|word| text.contains(word))
+        });
+        if is_about_feature {
+            Need::Optional
+        } else {
+            Need::Required
+        }
+    }
+
+    /// Whether the error between `raise` or `throw` and `end` is one that came from
+    /// elsewhere, as in `raise error unless ENV["SKIP_FAILED"]`. The variable is
+    /// then a choice and not what is missing.
+    fn is_passed_on(&self, from: usize, end: usize) -> bool {
+        let is_name = self
+            .word(from)
+            .is_some_and(|word| word.starts_with(|first: char| first.is_ascii_lowercase()));
+        from >= end || is_name && end == from + 1
     }
 
     /// Whether the condition holds when the value between `start` and `end` is
@@ -550,11 +961,12 @@ impl<'a> Tokens<'a> {
             || self.are(end, &[".", "is_empty"])
             || self.are(end, &[".", "blank"])
             || self.are(end, &[".", "nil"])
+            || self.are(end, &[".", "empty"])
     }
 
-    /// Whether the program stops in the body that comes after a condition, which
-    /// goes on after `end`.
-    pub(super) fn stops_after(&self, end: usize) -> bool {
+    /// How badly the value is needed when the program stops in the body that comes
+    /// after a condition, which goes on after `end`. Nothing when it goes on.
+    pub(super) fn stop_after(&self, end: usize) -> Option<Need> {
         // The bracket around the condition, a brace or a colon ends it.
         let mut body = end;
         while body < end + NEAR && !matches!(self.text(body), "{" | ":" | ")") {
@@ -566,12 +978,14 @@ impl<'a> Tokens<'a> {
         let is_block = self.text(body.saturating_sub(1)) == "{";
         let block = self.partner(body.saturating_sub(1)).filter(|_| is_block);
         let last = block.unwrap_or(usize::MAX).min(body + CLOSE_BY);
+        let mut has_condition = false;
         for at in body..last {
             let text = self.text(at);
             // Without braces the body is one statement.
             if !is_block && !self.has_word_operators() && text == ";" {
-                return false;
+                return None;
             }
+            has_condition |= matches!(text, "if" | "unless" | "switch" | "case");
             let is_stop = matches!(
                 text,
                 "throw" | "raise" | "panic" | "exit" | "die" | "abort" | "Exit"
@@ -579,11 +993,22 @@ impl<'a> Tokens<'a> {
                 || text.starts_with("Fatal")
                 || text == "New" && self.text(at.saturating_sub(2)) == "errors"
                 || text == "Errorf" && self.text(at.saturating_sub(2)) == "fmt";
+            let is_end = |at: usize| {
+                matches!(self.text(at), ";" | "}") || self.is_line_start(at) || at >= self.len()
+            };
+            let is_passed_on = matches!(text, "throw" | "raise")
+                && (is_end(at + 1) || is_end(at + 2) && self.is_passed_on(at + 1, at + 2));
+            if is_stop && is_passed_on {
+                return None;
+            }
+            if is_stop && has_condition {
+                return Some(Need::Plain);
+            }
             if is_stop {
-                return true;
+                return Some(self.need_of_error(at));
             }
         }
-        false
+        None
     }
 
     /// Follows the name that the value is given to, up to the first test of it:
@@ -796,6 +1221,7 @@ impl<'a> Tokens<'a> {
                         function: function.to_owned(),
                         argument,
                         has_more,
+                        is_sure_to_run: !self.is_alternative(index) && !self.is_in_branch(index),
                         read: Read {
                             name: text.to_owned(),
                             need: need(start()),
