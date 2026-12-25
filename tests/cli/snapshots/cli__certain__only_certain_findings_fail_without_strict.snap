@@ -2,7 +2,7 @@
 source: tests/cli/certain.rs
 expression: run.stdout
 ---
-Possibly missing
+Read by the code, not in .env.example
   API_KEY  a.js:1
 
 Defined, no use found

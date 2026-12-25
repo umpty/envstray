@@ -22,6 +22,7 @@ pub(crate) fn read(text: &str, line: impl Fn(usize) -> u32, facts: &mut Facts) {
         next: Next::Command,
         takes_from_elsewhere: false,
         test: Test::None,
+        is_export: false,
     };
     scanner.run();
     if scanner.takes_from_elsewhere {
@@ -79,6 +80,8 @@ struct Scanner<'a, L> {
     /// set any variable.
     takes_from_elsewhere: bool,
     test: Test,
+    /// Whether the command is `export`.
+    is_export: bool,
 }
 
 /// Words that another command follows.
@@ -179,6 +182,7 @@ impl<'a, L: Fn(usize) -> u32> Scanner<'a, L> {
     fn start_command(&mut self) {
         self.next = Next::Command;
         self.test = Test::None;
+        self.is_export = false;
     }
 
     fn toggle(&mut self, what: Open) {
@@ -211,6 +215,7 @@ impl<'a, L: Fn(usize) -> u32> Scanner<'a, L> {
             self.facts.sets.push(Set {
                 name: name.to_owned(),
                 line: (self.line)(at),
+                is_exported: self.is_export,
             });
         }
     }
@@ -268,6 +273,7 @@ impl<'a, L: Fn(usize) -> u32> Scanner<'a, L> {
         }
         if self.next == Next::Command && !is_part {
             self.takes_from_elsewhere |= matches!(word, "source" | "." | "eval");
+            self.is_export |= word == "export";
             if TAKES_NAMES.contains(&word) {
                 self.next = Next::Name;
             } else if !OPERATORS.contains(&word) {

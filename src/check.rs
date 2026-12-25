@@ -6,10 +6,13 @@ use serde::Serialize;
 
 use std::fmt::{self, Display, Formatter};
 
+use crate::kind::{self, Kind};
 use crate::known::{is_choice, is_consumed, is_laravel, is_provided};
 use crate::pattern::Pattern;
 use crate::problem::escape;
-use crate::project::{Audience, By, Defined, Mentions, Origin, Place, Project, Use, Variable};
+use crate::project::{
+    Audience, By, Defined, Mentions, Origin, Place, Project, Setting, Use, Variable,
+};
 use crate::read::{Need, is_loud_name};
 
 /// What can be wrong with a variable.
@@ -37,17 +40,39 @@ pub struct Finding {
     pub uses: Vec<Place>,
     /// Every definition. Of an undefined variable, those that do not count.
     pub definitions: Vec<Place>,
-    /// The example file that should have it.
+    /// The example file that lacks it.
     pub example: Option<String>,
     /// A name that is defined and differs in a letter or two.
     pub similar: Option<String>,
     /// Whether the program can do without it.
     pub is_optional: bool,
-    /// Whether only scripts and workflows use it.
-    pub(crate) is_for_scripts: bool,
+    pub(crate) reader: Reader,
     /// The file that needs it only through something of a library or of the
     /// project.
     inferred_in: Option<String>,
+}
+
+/// Who reads the variable.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Reader {
+    Code,
+    /// Only Compose files.
+    Compose,
+    /// Only scripts and workflows.
+    Scripts,
+}
+
+impl Reader {
+    fn of(uses: &[&Use]) -> Self {
+        let are_by = |by: By| uses.iter().all(|found| found.by == by);
+        if are_by(By::Script) {
+            Self::Scripts
+        } else if are_by(By::Compose) {
+            Self::Compose
+        } else {
+            Self::Code
+        }
+    }
 }
 
 impl Display for Assumption {
@@ -74,6 +99,8 @@ impl Display for Assumption {
 pub struct Rules {
     /// Also report variables that the code can do without.
     pub with_optional: bool,
+    /// Also report variables that only scripts and workflows use.
+    pub with_scripts: bool,
     pub ignore: Vec<Pattern>,
     /// Report only these, or everything when empty.
     pub only: Vec<Problem>,
@@ -84,6 +111,8 @@ pub struct Report {
     pub findings: Vec<Finding>,
     /// Variables with a fallback that are neither defined nor in an example.
     pub optional: usize,
+    /// Variables that only scripts and workflows use, when they are left out.
+    pub for_scripts: usize,
     /// How many variables would be certainly missing if the project had a list of
     /// what it needs.
     pub unlisted: usize,
@@ -130,6 +159,13 @@ pub fn check(project: &Project, rules: &Rules) -> Report {
     let is_wanted =
         |finding: &Finding| rules.only.is_empty() || rules.only.contains(&finding.problem);
     report.findings.retain(is_wanted);
+    if !rules.with_scripts {
+        let before = report.findings.len();
+        report
+            .findings
+            .retain(|finding| finding.reader != Reader::Scripts);
+        report.for_scripts = before - report.findings.len();
+    }
     let is_about_uses =
         |problem: &Problem| matches!(problem, Problem::Undefined | Problem::Undocumented);
     if !rules.only.is_empty() && !rules.only.iter().any(is_about_uses) {
@@ -282,40 +318,35 @@ impl Checker<'_> {
     ) -> Vec<Finding> {
         let nothing = Mentions::default();
         let mentions = self.mentions.get(name).unwrap_or(&nothing);
-        let is_program = variable.uses.iter().any(|found| found.by == By::Program);
-        // Code that names what only a Compose file or a script uses, runs it.
-        let is_run_by_code = !is_program && mentions.is_in_code;
-        let is_given = mentions.assigned.is_some() || is_run_by_code;
-        let is_set = !variable.sets.is_empty();
-        let is_everywhere = is_set
-            || is_given
-            || variable
-                .definitions
-                .iter()
-                .any(|defined| matches!(defined.origin, Origin::Compose | Origin::Workflow));
+        let given = Given::new(variable, mentions);
         // Files, and not every place in them: there can be many.
         let files: BTreeSet<&str> = variable
             .definitions
             .iter()
-            .filter(|defined| defined.audience != Audience::Private)
+            .filter(|defined| {
+                let is_env = matches!(defined.origin, Origin::EnvFile | Origin::Example);
+                is_env && defined.audience != Audience::Private
+            })
             .map(|defined| defined.place.path.as_str())
             .chain(variable.commented.iter().map(|place| place.path.as_str()))
             .collect();
-        let reached: BTreeSet<&str> = uses
-            .iter()
-            .map(|found| found.place.path.as_str())
-            .collect::<BTreeSet<&str>>()
-            .into_iter()
-            .filter(|path| {
-                let mut files = files.iter();
-                is_everywhere || files.any(|file| self.project.reaches(file, path))
-            })
-            .collect();
+        // One use for each file and need: there can be many places.
+        let mut reached: HashMap<(&str, bool), bool> = HashMap::new();
+        for found in uses {
+            let path = found.place.path.as_str();
+            reached
+                .entry((path, asks_for_itself(found)))
+                .or_insert_with(|| {
+                    let mut files = files.iter();
+                    self.is_everywhere(&given, found)
+                        || files.any(|file| self.project.reaches(file, path))
+                });
+        }
         let is_there = |found: &Use| {
             if found.is_apart {
-                is_set
+                given.is_set
             } else {
-                reached.contains(found.place.path.as_str())
+                reached[&(found.place.path.as_str(), asks_for_itself(found))]
             }
         };
         let places = |uses: &[&Use]| uses.iter().map(|found| found.place.clone()).collect();
@@ -326,35 +357,28 @@ impl Checker<'_> {
             findings.push(Finding {
                 problem: Problem::Undefined,
                 name: name.to_owned(),
-                is_certain: is_certain(name, variable, &away),
+                is_certain: !given.is_exported && is_certain(name, variable, &away),
                 uses: places(&away),
                 definitions: self::places(variable),
-                example: None,
+                example: self
+                    .project
+                    .nearest_example(&away[0].place.path)
+                    .map(|example| example.path.clone()),
                 similar: if variable.definitions.is_empty() {
                     self.similar(name)
                 } else {
                     None
                 },
                 is_optional,
-                is_for_scripts: away.iter().all(|found| found.by == By::Script),
+                reader: Reader::of(&away),
                 inferred_in: inferred_in(&away),
             });
-        }
-        let has_origin = |origins: &[Origin]| {
-            let mut definitions = variable.definitions.iter();
-            definitions.any(|defined| origins.contains(&defined.origin))
-        };
-        let is_set_up_here = has_origin(&[Origin::EnvFile, Origin::Compose]);
-        let is_provided =
-            !variable.sets.is_empty() || mentions.is_deployed && !is_set_up_here || is_run_by_code;
-        if is_provided {
-            return findings;
         }
         // For each example file, the uses that it should have covered.
         let mut missing: BTreeMap<&str, Vec<&Use>> = BTreeMap::new();
         let mut examples: HashMap<&str, Option<&str>> = HashMap::new();
         for found in &there {
-            if !matches!(found.by, By::Program | By::Compose) {
+            if !matches!(found.by, By::Program | By::Compose) || given.is_enough_for(found) {
                 continue;
             }
             let path = found.place.path.as_str();
@@ -365,24 +389,35 @@ impl Checker<'_> {
                 missing.entry(example).or_default().push(found);
             }
         }
-        // A workflow alone gives nothing to who starts the program elsewhere.
-        let is_only_in_workflows = mentions.assigned.is_none()
-            && !has_origin(&[Origin::EnvFile, Origin::Compose, Origin::Example]);
         for (example, uses) in missing {
             findings.push(Finding {
                 problem: Problem::Undocumented,
                 name: name.to_owned(),
-                is_certain: is_only_in_workflows && is_certain(name, variable, &uses),
+                is_certain: given.is_only_in_workflows
+                    && !given.is_exported
+                    && is_certain(name, variable, &uses),
                 uses: places(&uses),
                 definitions: self::places(variable),
                 example: Some(example.to_owned()),
                 similar: None,
                 is_optional,
-                is_for_scripts: false,
+                reader: Reader::of(&uses),
                 inferred_in: inferred_in(&uses),
             });
         }
         findings
+    }
+
+    /// Whether something gives the variable to the place, wherever that is.
+    fn is_everywhere(&self, given: &Given, found: &Use) -> bool {
+        // An example file is where what only a step has should be. Without one,
+        // nothing else would tell that the program lacks it.
+        let is_told = || {
+            let example = self.project.nearest_example(&found.place.path);
+            found.by != By::Program || example.is_some()
+        };
+        given.is_set_for(found)
+            || !asks_for_itself(found) && (given.is_shared || given.is_in_step && is_told())
     }
 
     /// The example file that should have the variable that `path` uses, when
@@ -447,7 +482,7 @@ impl Checker<'_> {
                 example: None,
                 similar: None,
                 is_optional: false,
-                is_for_scripts: false,
+                reader: Reader::Code,
                 inferred_in: None,
             });
         }
@@ -472,7 +507,7 @@ impl Checker<'_> {
                 example: None,
                 similar: None,
                 is_optional: false,
-                is_for_scripts: false,
+                reader: Reader::Code,
                 inferred_in: None,
             });
         }
@@ -492,6 +527,80 @@ impl Checker<'_> {
             .filter(|(distance, _)| *distance <= most)
             .min()
             .map(|(_, other)| (*other).to_owned())
+    }
+}
+
+/// What gives a variable a value, apart from env files.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each one answers a question of its own"
+)]
+struct Given {
+    is_set: bool,
+    is_set_by_code: bool,
+    /// By something that is no pipeline.
+    is_set_here: bool,
+    is_exported: bool,
+    /// The code starts what uses the variable.
+    is_run_by_code: bool,
+    /// A Compose file, a whole job or another configuration has it.
+    is_shared: bool,
+    is_in_step: bool,
+    /// A deployed program gets it, and nothing here sets one up.
+    is_only_deployed: bool,
+    /// A workflow alone gives nothing to who starts the program elsewhere.
+    is_only_in_workflows: bool,
+}
+
+impl Given {
+    fn new(variable: &Variable, mentions: &Mentions) -> Self {
+        let has = |origins: &[Origin]| {
+            let mut definitions = variable.definitions.iter();
+            definitions.any(|defined| origins.contains(&defined.origin))
+        };
+        let sets = |is_wanted: fn(&Setting) -> bool| variable.sets.iter().any(is_wanted);
+        let is_program = variable.uses.iter().any(|found| found.by == By::Program);
+        // Code that names what only a Compose file or a script uses, runs it.
+        let is_run_by_code = !is_program && mentions.is_in_code;
+        let is_assigned = mentions.assigned.is_some();
+        let is_in_jobs = variable
+            .definitions
+            .iter()
+            .any(|defined| defined.origin == Origin::Workflow && !defined.is_in_step);
+        Self {
+            is_set: !variable.sets.is_empty(),
+            is_set_by_code: sets(|set| set.by != By::Script),
+            is_set_here: sets(|set| {
+                let kind = kind::of(&set.place.path, "");
+                !matches!(kind, Kind::Workflow | Kind::GitLab)
+            }),
+            is_exported: sets(|set| set.is_exported),
+            is_run_by_code,
+            is_shared: is_assigned || is_run_by_code || is_in_jobs || has(&[Origin::Compose]),
+            is_in_step: variable
+                .definitions
+                .iter()
+                .any(|defined| defined.is_in_step),
+            is_only_deployed: mentions.is_deployed && !has(&[Origin::EnvFile, Origin::Compose]),
+            is_only_in_workflows: !is_assigned
+                && !has(&[Origin::EnvFile, Origin::Compose, Origin::Example]),
+        }
+    }
+
+    /// A script gives its variables to its own commands. The program has them only
+    /// when the script starts it, and somebody may start it without.
+    fn is_set_for(&self, found: &Use) -> bool {
+        match found.by {
+            By::Program => self.is_set_by_code,
+            By::Compose if asks_for_itself(found) => self.is_set_here,
+            _ => self.is_set,
+        }
+    }
+
+    /// Whether the example file has no need to list the variable for this use.
+    fn is_enough_for(&self, found: &Use) -> bool {
+        let is_given = self.is_only_deployed || self.is_run_by_code;
+        self.is_set_for(found) || is_given && !asks_for_itself(found)
     }
 }
 
@@ -534,6 +643,13 @@ fn is_certain(name: &str, variable: &Variable, uses: &[&Use]) -> bool {
             .iter()
             .copied()
             .any(|found| is_program(&found) && found.need >= Need::Strict)
+}
+
+/// Whether Compose stops at the place and says what is missing, as in
+/// `${NAME:?no name}`. It takes the variable from an env file or the shell. What
+/// a container, a workflow or a chart gets does not help it.
+fn asks_for_itself(found: &Use) -> bool {
+    found.by == By::Compose && found.need == Need::Required
 }
 
 fn places(variable: &Variable) -> Vec<Place> {

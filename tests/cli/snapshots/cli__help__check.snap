@@ -26,7 +26,7 @@ Options:
           Also report variables that the code has a fallback for
 
       --strict
-          Exit with 1 for what is possibly missing too
+          Exit with 1 for everything reported, except what is only unused
 
       --color <WHEN>
           When to use colour
@@ -62,8 +62,10 @@ A variable is reported as:
 A missing variable is certain when the code stops without it, and an env file
 that everybody has, such as .env.example, is above that code and lacks it. It is
 also certain when a Compose file stops without it. A duplicate is certain when
-the two values differ. Everything else is possible: the code may be able to do
-without, or the project may not say what it needs.
+the two values differ. Everything else is only shown: the code may be able to do
+without, or the project may not say what it needs. When the example file is
+complete, --strict fails for a new variable of any kind. What only scripts and
+workflows use is shown with --verbose and never fails.
 
 What only a file that git ignores defines, such as .env, counts as undefined,
 because nobody else has that file.
@@ -84,8 +86,8 @@ $NAME is taken for a variable, also inside a password.
 
 Exit codes:
   0  nothing certain found
-  1  something certain found, or with --strict something possible. What is
-     only unused never counts
+  1  something certain found, or with --strict anything that is missing or
+     defined twice
   2  wrong usage
   3  not everything could be read
 

@@ -22,6 +22,15 @@ pub(crate) struct Definition {
     pub(crate) is_doubtful: bool,
     /// Whether the same block gives it another value before.
     pub(crate) is_changed: bool,
+    pub(crate) scope: Scope,
+}
+
+/// Who gets a variable that a file defines.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Scope {
+    Program,
+    /// One step of a workflow.
+    Step,
 }
 
 #[derive(Debug, Default)]
@@ -147,7 +156,11 @@ impl Config {
         let of_steps: HashSet<&str> = steps.iter().flat_map(|step| names(yaml, *step)).collect();
         for step in steps {
             let run = yaml.get(*step, "run").and_then(|run| yaml.scalar(run));
+            let first = self.definitions.len();
             self.env(yaml, *step, run.is_some());
+            for definition in &mut self.definitions[first..] {
+                definition.scope = Scope::Step;
+            }
             let mut own = Facts::default();
             if let Some(run) = run {
                 script(run, &mut own);
@@ -217,6 +230,7 @@ impl Config {
                 is_own,
                 is_doubtful: false,
                 is_changed,
+                scope: Scope::Program,
             });
         }
     }
@@ -370,6 +384,7 @@ fn script(scalar: Scalar<'_>, facts: &mut Facts) {
                 facts.sets.push(Set {
                     name: name.to_owned(),
                     line: lines.of(at),
+                    is_exported: false,
                 });
             }
         }

@@ -5,7 +5,7 @@ expression: run.stdout
 Defined twice with different values
   PORT          .env.example:3, .env.example:5
 
-Possibly missing
+Read by the code, not in .env.example
   DATABASE_URI  src/pay.ts:3 (similar: DATABASE_URL)
   REDIS_URI     src/pay.ts:2 (only in .env:1)
   STRIPE_KEY    src/hook.ts:2, src/pay.ts:1

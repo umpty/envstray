@@ -39,6 +39,7 @@ pub(super) fn read(tokens: &Tokens<'_>, facts: &mut Facts) {
         names: Vec::new(),
         has_schema: false,
         is_checked: false,
+        has_own_service: false,
     };
     reader.find_names(facts);
     for index in 0..tokens.len() {
@@ -57,6 +58,8 @@ struct Reader<'a> {
     has_schema: bool,
     /// Whether a schema is surely held against the environment.
     is_checked: bool,
+    /// Whether the service for settings comes from the project itself.
+    has_own_service: bool,
 }
 
 impl<'a> Reader<'a> {
@@ -319,6 +322,17 @@ impl<'a> Reader<'a> {
         let is_static = module.starts_with("$env/static/") || module.starts_with("$app/env/");
         let is_whole =
             matches!(module, "process" | "node:process") || module.starts_with("$env/dynamic/");
+        let names_service = tokens.arguments(open).into_iter().any(|(from, _)| {
+            let name = tokens.word(from);
+            name.is_some_and(|name| name.eq_ignore_ascii_case("ConfigService"))
+        });
+        if module == "@nestjs/config" {
+            facts.wraps_service |= (0..tokens.len()).any(|at| {
+                tokens.text(at) == "class" && tokens.text(at + 1).ends_with("ConfigService")
+            });
+        } else {
+            self.has_own_service |= names_service;
+        }
         for (from, to) in tokens.arguments(open) {
             if is_static {
                 tokens.add_read(facts, tokens.text(from), from, Need::Plain);
@@ -340,7 +354,13 @@ impl<'a> Reader<'a> {
         else {
             return;
         };
-        self.first_argument(index, open, facts);
+        if self.has_own_service {
+            let mut own = Facts::default();
+            self.first_argument(index, open, &mut own);
+            facts.by_own_service.append(&mut own.reads);
+        } else {
+            self.first_argument(index, open, facts);
+        }
     }
 
     /// `env("NAME")` and `env.int("NAME", 1)` of Prisma and Strapi.

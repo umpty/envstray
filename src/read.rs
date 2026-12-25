@@ -41,6 +41,8 @@ pub struct Read {
 pub struct Set {
     pub name: String,
     pub line: u32,
+    /// Whether a script hands it on to every program that it starts later.
+    pub is_exported: bool,
 }
 
 /// A function that reads the variable named by one of its arguments.
@@ -119,6 +121,11 @@ pub struct Facts {
     pub(crate) has_other_defaults: bool,
     /// Classes that are made with a value for a field, or `*` for any field.
     pub(crate) given: Vec<(String, String)>,
+    /// Reads of a service for settings that is not the one of `NestJS`. They name
+    /// variables only when it is built on that one.
+    pub(crate) by_own_service: Vec<Read>,
+    /// Whether the file has such a service that is built on the one of `NestJS`.
+    pub(crate) wraps_service: bool,
     /// What a schema for the whole environment says about a name.
     pub(crate) declared: Vec<(String, Need)>,
 }

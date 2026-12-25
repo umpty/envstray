@@ -68,7 +68,7 @@ fn every_documented_form_is_recognized() {
             variable.map_or(0, |variable| variable[key].as_array().unwrap().len())
         };
         let undefined = format!("undefined {name}");
-        let is_needed = tree.findings(&[]).contains(&undefined);
+        let is_needed = tree.findings(&["--verbose"]).contains(&undefined);
         let is_right = match expected {
             Expected::Needed => is_needed && count("definitions") == 0,
             Expected::Fallback => count("uses") > 0 && count("definitions") == 0 && !is_needed,

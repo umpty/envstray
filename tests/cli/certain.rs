@@ -7,6 +7,114 @@ const READS: &[(&str, &str, bool)] = &[
     ("a.rb", "ENV.fetch('KEY')", true),
     ("a.rb", "raise 'no key' unless ENV['KEY']", true),
     ("a.rb", "abort \"no key\" if ENV['KEY'].blank?", true),
+    ("a.rb", "a = ENV['KEY'] || raise('no key')", true),
+    ("a.rb", "a = ENV['KEY'] or abort('no key')", true),
+    (
+        "a.rb",
+        "a = ENV['KEY'].presence || raise(KeyError, 'no key')",
+        true,
+    ),
+    ("a.rb", "a = ENV['KEY'] || (raise 'no key')", true),
+    (
+        "a.rb",
+        "a = ENV['KEY'] || ENV['OTHER_KEY'] || raise('no key')",
+        false,
+    ),
+    (
+        "a.rb",
+        "a = ENV['OTHER_KEY'] || ENV['KEY'] || raise('no key')",
+        false,
+    ),
+    ("a.rb", "a = ENV['KEY'] || raised", false),
+    (
+        "a.rb",
+        "if on\n  a = ENV['KEY'] || raise('no key')\nend",
+        false,
+    ),
+    (
+        "a.php",
+        "<?php $a = $_ENV['KEY'] ?? throw new Exception('no key');",
+        true,
+    ),
+    (
+        "a.php",
+        "<?php $a = getenv('KEY') ?: throw new Exception('no key');",
+        true,
+    ),
+    ("a.php", "<?php $a = getenv('KEY') or die('no key');", true),
+    ("a.php", "<?php $a = getenv('KEY') ?: 'throw';", false),
+    (
+        "a.py",
+        "import os, sys\na = os.getenv('KEY') or sys.exit('no key')",
+        true,
+    ),
+    (
+        "a.py",
+        "import os\na = os.environ.get('KEY') or exit(1)",
+        true,
+    ),
+    ("a.py", "import os\na = os.getenv('KEY') or existing", false),
+    ("a.js", "const a = process.env.KEY || process.exit(1)", true),
+    (
+        "a.js",
+        "function fail(name) { throw new Error(name) }\nconst a = process.env.KEY ?? fail('no key')",
+        true,
+    ),
+    (
+        "a.ts",
+        "const fail = (name: string): never => { stop(name) }\nconst a = process.env.KEY ?? fail('no key')",
+        true,
+    ),
+    (
+        "a.ts",
+        "const a = process.env.KEY ?? (() => { throw new Error('no key') })()",
+        true,
+    ),
+    (
+        "a.js",
+        "function fail(name) { if (on) { throw new Error(name) }\nreturn 1 }\nconst a = process.env.KEY ?? fail('no key')",
+        false,
+    ),
+    (
+        "a.js",
+        "function later(name) { return () => { throw new Error(name) } }\nconst a = process.env.KEY ?? later('no key')",
+        false,
+    ),
+    (
+        "a.js",
+        "import { fail } from './b'\nconst a = process.env.KEY ?? fail('no key')",
+        false,
+    ),
+    (
+        "a.rs",
+        "fn main() { let a = std::env::var(\"KEY\").unwrap_or_else(|_| panic!(\"no key\")); }",
+        true,
+    ),
+    (
+        "a.rs",
+        "fn main() { let a = std::env::var(\"KEY\").unwrap_or_else(|_| { eprintln!(\"no key\"); std::process::exit(1) }); }",
+        true,
+    ),
+    (
+        "a.rs",
+        "fn main() { let a = std::env::var(\"KEY\").unwrap_or_else(|e| if on { panic!(\"{e}\") } else { b() }); }",
+        false,
+    ),
+    (
+        "a.rs",
+        "fn main() { let a = std::env::var(\"KEY\").unwrap_or_else(|_| \"panic\".into()); }",
+        false,
+    ),
+    (
+        "a.rs",
+        "fn main() { let Ok(a) = std::env::var(\"KEY\") else { panic!(\"no key\") }; }",
+        true,
+    ),
+    (
+        "a.rs",
+        "fn main() { let Ok(a) = std::env::var(\"KEY\") else { return }; }",
+        false,
+    ),
     ("a.rb", "f(ENV['KEY'])", false),
     ("a.rb", "ENV.fetch('KEY') if on", false),
     ("a.rb", "if on\n  ENV.fetch('KEY')\nend", false),
@@ -269,13 +377,14 @@ const READS: &[(&str, &str, bool)] = &[
 
 #[test]
 fn only_what_stops_the_program_is_certain() {
-    for (path, code, is_certain) in READS {
-        let tree = Tree::new(&[(path, code)]);
-        let expected: &[&str] = if *is_certain { &["undefined KEY"] } else { &[] };
-        let mut found = tree.certain(&[]);
-        found.retain(|finding| finding == "undefined KEY");
-        assert_eq!(found, expected, "{path}\n{code}");
-    }
+    let wrong: Vec<_> = READS
+        .iter()
+        .filter(|(path, code, is_certain)| {
+            let found = Tree::new(&[(path, code)]).certain(&[]);
+            found.contains(&"undefined KEY".to_owned()) != *is_certain
+        })
+        .collect();
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
 #[test]
@@ -348,7 +457,7 @@ fn only_certain_findings_fail_without_strict() {
     assert_eq!(run.code, Some(1));
     assert!(
         run.stdout
-            .starts_with("Required and missing\n  MUST_KEY  a.py:2\n\nPossibly missing\n"),
+            .starts_with("Required and missing from .env.example\n  MUST_KEY  a.py:2\n\nRead by the code, not in .env.example\n"),
         "{}",
         run.stdout
     );
@@ -520,9 +629,70 @@ fn a_step_gets_nothing_of_another_step() {
         } else {
             &[]
         };
-        assert_eq!(tree.findings(&[]), expected, "{content}");
+        assert_eq!(tree.findings(&["--verbose"]), expected, "{content}");
         assert_eq!(tree.certain(&[]), [""; 0]);
     }
+}
+
+#[test]
+fn what_only_scripts_use_is_shown_on_request_and_never_fails() {
+    let step = "jobs:\n  a:\n    steps:\n      - run: b \"$STEP_NAME\"\n";
+    let tree = Tree::new(&[
+        ("a.sh", "b \"$SCRIPT_NAME\"\n"),
+        (".github/workflows/a.yml", step),
+        (".env.example", "A_NAME=\n"),
+        ("a.js", "f(process.env.A_NAME)\n"),
+    ]);
+    let run = tree.run(&["check", "--strict"]);
+    assert_eq!((run.code, run.stdout.as_str()), (Some(0), ""));
+    let left_out = "envstray: 2 variables that only scripts and workflows use left out, --verbose shows them\n";
+    assert!(run.stderr.ends_with(left_out), "{}", run.stderr);
+    let run = tree.run(&["check", "--strict", "--verbose"]);
+    assert_eq!(run.code, Some(0));
+    let shown = "Read by scripts only, not in .env.example\n  SCRIPT_NAME  a.sh:1\n  STEP_NAME    .github/workflows/a.yml:4\n";
+    assert_eq!(run.stdout, shown);
+    // Used by the program too, it is one of its variables.
+    tree.write("b.js", b"f(process.env.SCRIPT_NAME)\n");
+    assert_eq!(tree.run(&["check", "--strict"]).code, Some(1));
+}
+
+#[test]
+fn a_heading_says_what_can_be_checked() {
+    let code = ("a.js", "f(process.env.A_NAME)\n");
+    let compose = ("compose.yaml", "services:\n  a:\n    image: a:${A_NAME}\n");
+    let example = (".env.example", "OTHER=\n");
+    let stops = ("a.rb", "ENV.fetch('A_NAME')\n");
+    for (files, heading) in [
+        (
+            &[code, example][..],
+            "Read by the code, not in .env.example\n",
+        ),
+        (&[code], "Read by the code, not defined in the project\n"),
+        (
+            &[compose, example],
+            "Read by Compose, not in .env.example\n",
+        ),
+        (
+            &[stops, example],
+            "Required and missing from .env.example\n",
+        ),
+    ] {
+        let run = Tree::new(files).run(&["check", "--only", "undefined"]);
+        assert!(run.stdout.starts_with(heading), "{heading}{}", run.stdout);
+    }
+}
+
+#[test]
+fn a_compose_file_that_sets_the_variable_leaves_doubt() {
+    let compose = "services:\n  a:\n    image: a\n    environment:\n      STOP_KEY: x\n";
+    let tree = Tree::new(&[
+        ("a.js", STOPS),
+        ("compose.yaml", compose),
+        (".env.example", "A_NAME=\n"),
+    ]);
+    let only = ["--only", "undocumented"];
+    assert_eq!(tree.findings(&only), ["undocumented STOP_KEY"]);
+    assert_eq!(tree.certain(&only), [""; 0]);
 }
 
 #[test]
@@ -770,4 +940,70 @@ fn an_example_counts_although_a_rule_of_git_covers_it() {
         let found = tree.findings(&["--only", "undefined"]);
         assert_eq!(found, Vec::from_iter(expected), "{list}");
     }
+}
+
+const STOPS: &str = "if (!process.env.STOP_KEY) throw new Error('no key')\n";
+
+#[test]
+fn a_script_gives_nothing_to_a_program_that_needs_it() {
+    for (script, is_certain) in [
+        ("STOP_KEY=x node a.js\n", true),
+        ("STOP_KEY=x\necho $STOP_KEY\n", true),
+        // What it hands on may be there when it starts the program.
+        ("export STOP_KEY=x\nnode a.js\n", false),
+        ("STOP_KEY=x\nexport STOP_KEY\nnode a.js\n", false),
+    ] {
+        let tree = Tree::new(&[
+            ("a.js", STOPS),
+            ("start.sh", script),
+            (".env.example", "A_NAME=\n"),
+        ]);
+        let found = ["undefined STOP_KEY"];
+        let only = ["--only", "undefined"];
+        assert_eq!(tree.findings(&only), found, "{script}");
+        let certain: &[&str] = if is_certain { &found } else { &[] };
+        assert_eq!(tree.certain(&only), certain, "{script}");
+    }
+    // The script itself has it, and what the program sets is there for all of it.
+    let tree = Tree::new(&[("a.sh", "STOP_KEY=x\nb \"$STOP_KEY\"\n")]);
+    assert_eq!(tree.findings(&["--verbose"]), [""; 0]);
+    let tree = Tree::new(&[("a.js", STOPS), ("b.js", "process.env.STOP_KEY = 1\n")]);
+    assert_eq!(tree.findings(&[]), [""; 0]);
+}
+
+#[test]
+fn a_step_of_a_workflow_gives_nothing_to_a_program_that_needs_it() {
+    let step =
+        "jobs:\n  a:\n    steps:\n      - run: node a.js\n        env:\n          STOP_KEY: x\n";
+    let written = "jobs:\n  a:\n    steps:\n      - run: echo \"STOP_KEY=x\" >> \"$GITHUB_ENV\"\n";
+    let whole = "env:\n  STOP_KEY: x\njobs:\n  a:\n    steps:\n      - run: node a.js\n";
+    for (workflow, expected) in [(step, 1), (written, 1), (whole, 0)] {
+        let tree = Tree::new(&[("a.js", STOPS), (".github/workflows/a.yml", workflow)]);
+        let found = tree.findings(&["--only", "undefined"]);
+        assert_eq!(found, vec!["undefined STOP_KEY"; expected], "{workflow}");
+    }
+}
+
+#[test]
+fn compose_stops_whatever_else_mentions_the_name() {
+    let compose =
+        "services:\n  a:\n    image: a\n    environment:\n      STOP_KEY: ${STOP_KEY:?none}\n";
+    let step = "jobs:\n  a:\n    steps:\n      - run: STOP_KEY=x docker compose config\n      - run: up\n        env:\n          STOP_KEY: x\n";
+    let other = "services:\n  a:\n    image: a\n    environment:\n      STOP_KEY: x\n";
+    let mut files = vec![
+        ("compose.yaml", compose),
+        (".env.example", "A_NAME=\n"),
+        ("a.rb", "raise 'STOP_KEY is required' if missing\n"),
+        (".github/workflows/a.yml", step),
+        ("compose.test.yaml", other),
+        ("chart/values.yaml", "STOP_KEY: x\n"),
+    ];
+    let certain = Tree::new(&files).certain(&[]);
+    assert_eq!(certain, ["undefined STOP_KEY"]);
+    let script = ("up.sh", "STOP_KEY=x docker compose up\n");
+    files.push(script);
+    assert_eq!(Tree::new(&files).certain(&[]), [""; 0]);
+    files.pop();
+    files[1].1 = "STOP_KEY=\n";
+    assert_eq!(Tree::new(&files).findings(&[]), [""; 0]);
 }

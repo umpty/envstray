@@ -49,9 +49,9 @@ pub fn plan(project: &mut Project, rules: &Rules) -> Vec<Addition> {
 
 fn additions(project: &Project, findings: &[Finding]) -> Vec<Addition> {
     let mut files: BTreeMap<(String, bool), BTreeMap<String, Missing>> = BTreeMap::new();
-    let missing = findings.iter().filter(|finding| {
-        matches!(finding.problem, Wrong::Undefined | Wrong::Undocumented) && !finding.is_for_scripts
-    });
+    let missing = findings
+        .iter()
+        .filter(|finding| matches!(finding.problem, Wrong::Undefined | Wrong::Undocumented));
     for finding in missing {
         for found in &finding.uses {
             let file = project

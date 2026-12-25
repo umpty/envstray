@@ -68,7 +68,17 @@ fn repeated_openings_take_linear_time() {
             ],
         ),
         ("a.go", &["`", "/*", "env:\"", "os.Getenv(", "if a := b;"]),
-        ("a.rs", &["r#\"", "'a", "/*", "#[arg(env", "env::var("]),
+        (
+            "a.rs",
+            &[
+                "r#\"",
+                "'a",
+                "/*",
+                "#[arg(env",
+                "env::var(",
+                "env::var(\"AB\").unwrap_or_else(|_| ",
+            ],
+        ),
         (
             "a.sh",
             &["$(", "${A:-", "\"", "`", "<<A\n", "((", "A=", "[ -z $A "],
@@ -124,6 +134,21 @@ fn many_places_of_one_name_take_linear_time() {
     ]);
     assert_eq!(tree.run(&["check", "--quiet"]).code, Some(0));
     assert!(start.elapsed() < PATIENCE, "{:?}", start.elapsed());
+}
+
+#[test]
+fn many_functions_that_may_stop_take_linear_time() {
+    const COUNT: usize = 30_000;
+    let functions = (0..COUNT).map(|number| format!("function f{number}(a) {{ b(a) }}\n"));
+    let functions = functions.collect::<Vec<String>>().concat();
+    let calls = "a = process.env.API_KEY ?? f29999(1)\n".repeat(COUNT);
+    let long = format!("function f29999(a) {{\n{}}}\n", "b(a)\n".repeat(COUNT));
+    for before in [functions, long] {
+        let tree = Tree::new(&[("a.js", &format!("{before}{calls}"))]);
+        let start = Instant::now();
+        assert_eq!(tree.run(&["check", "--quiet"]).code, Some(0));
+        assert!(start.elapsed() < PATIENCE, "{:?}", start.elapsed());
+    }
 }
 
 #[test]
