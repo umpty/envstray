@@ -477,6 +477,8 @@ impl<'a> Tokens<'a> {
     /// as after `if (mode !== "s3") return`.
     fn is_after_switch(&self, index: usize) -> bool {
         const FAR: usize = 400;
+        /// How many blocks further out it looks, inside the same function.
+        const OUTWARD: usize = 4;
         /// Whether a condition asks for a mode: it compares something with a text
         /// or looks at another variable.
         fn is_about_mode(tokens: &Tokens<'_>, from: usize, to: usize) -> bool {
@@ -495,51 +497,79 @@ impl<'a> Tokens<'a> {
             (from..to.min(from + NEAR)).any(|at| self.text(at) == "return")
         };
         if self.has_word_operators() {
+            let is_left = |line: usize| {
+                let end = |line: usize| {
+                    self.lines
+                        .get(line + 1)
+                        .map_or(self.len(), |next| next.start)
+                };
+                let (start, stop) = (self.lines[line].start, end(line));
+                let is_left = match self.text(start) {
+                    "if" | "unless" => returns(stop, end(line + 1)),
+                    "return" => (start..stop).any(|at| matches!(self.text(at), "if" | "unless")),
+                    _ => false,
+                };
+                is_left && is_about_mode(self, start, stop)
+            };
             let after = self.lines.partition_point(|line| line.start <= index);
-            let Some(own) = after.checked_sub(1) else {
-                return false;
-            };
-            return (own.saturating_sub(NEAR)..own)
-                .filter(|line| self.lines[*line].parent == self.lines[own].parent)
-                .any(|line| {
-                    let end = |line: usize| {
-                        self.lines
-                            .get(line + 1)
-                            .map_or(self.len(), |next| next.start)
-                    };
-                    let (start, stop) = (self.lines[line].start, end(line));
-                    let is_left = match self.text(start) {
-                        "if" | "unless" => returns(stop, end(line + 1)),
-                        "return" => {
-                            (start..stop).any(|at| matches!(self.text(at), "if" | "unless"))
-                        }
-                        _ => false,
-                    };
-                    is_left && is_about_mode(self, start, stop)
-                });
-        }
-        let begin = self.bracket_around(index).unwrap_or_default();
-        let mut at = index;
-        while at > begin + 1 && at + FAR > index {
-            at -= 1;
-            let open = self.partner(at).filter(|open| *open < at);
-            // The condition before `{ return }` or `return`.
-            let condition = match (self.text(at), open) {
-                ("}", Some(open)) if returns(open, at) => open.checked_sub(1),
-                ("return", _) => at.checked_sub(1),
-                _ => None,
-            };
-            let start = condition.and_then(|end| self.partner(end));
-            if let (Some(start), Some(end)) = (start, condition)
-                && start > 0
-                && self.text(start - 1) == "if"
-                && is_about_mode(self, start, end)
-            {
-                return true;
+            let mut own = after.checked_sub(1).unwrap_or(NONE);
+            for _ in 0..OUTWARD {
+                let Some(line) = self
+                    .lines
+                    .get(own)
+                    .filter(|line| self.text(line.start) != "def")
+                else {
+                    return false;
+                };
+                let found = (own.saturating_sub(NEAR)..own)
+                    .filter(|other| self.lines[*other].parent == line.parent)
+                    .any(is_left);
+                if found {
+                    return true;
+                }
+                own = line.parent;
             }
-            at = open.unwrap_or(at);
+            return false;
+        }
+        let mut at = index;
+        for _ in 0..OUTWARD {
+            let begin = self.bracket_around(at).unwrap_or_default();
+            let last = at;
+            while at > begin + 1 && at + FAR > last {
+                at -= 1;
+                let open = self.partner(at).filter(|open| *open < at);
+                // The condition before `{ return }` or `return`.
+                let condition = match (self.text(at), open) {
+                    ("}", Some(open)) if returns(open, at) => open.checked_sub(1),
+                    ("return", _) => at.checked_sub(1),
+                    _ => None,
+                };
+                let start = condition.and_then(|end| self.partner(end));
+                if let (Some(start), Some(end)) = (start, condition)
+                    && start > 0
+                    && self.text(start - 1) == "if"
+                    && is_about_mode(self, start, end)
+                {
+                    return true;
+                }
+                at = open.unwrap_or(at);
+            }
+            if begin == 0 || self.begins_function(begin) {
+                return false;
+            }
+            at = begin;
         }
         false
+    }
+
+    /// Whether the brace at `open` begins the body of a function with a name.
+    fn begins_function(&self, open: usize) -> bool {
+        let after = self
+            .functions
+            .partition_point(|function| function.body <= open);
+        let mut around = self.functions[..after].iter().rev().take(NEAR);
+        self.partner(open)
+            .is_some_and(|end| around.any(|function| function.end == end))
     }
 
     /// Where the statement around `index` begins, or a place not too far before.

@@ -165,6 +165,18 @@ const READS: &[(&str, &str, bool)] = &[
         false,
     ),
     (
+        "a.rb",
+        "def a\n  return unless ENV['OTHER_KEY'] == '1'\n  each do |b|\n    b == ENV.fetch('KEY')\n  end\nend",
+        false,
+    ),
+    (
+        "a.rb",
+        "def b\n  return unless mode == 'on'\nend\ndef a\n  ENV.fetch('KEY')\nend",
+        true,
+    ),
+    ("a.ts", "createEnv({ server: { KEY: z.string() } })", true),
+    ("a.ts", "createEnv({ server: { KEY: ownSchema } })", false),
+    (
         "a.py",
         "import os\na = (\n    Path(os.environ['KEY'])\n    if on\n    else 1\n)",
         false,
@@ -561,14 +573,40 @@ fn defaults_that_a_program_loads_are_no_example() {
 }
 
 #[test]
+fn many_through_one_class_are_not_certain() {
+    let class = |count: usize| {
+        let fields: Vec<_> = (0..count).map(|n| format!("    key_{n}: str\n")).collect();
+        format!("class S(BaseSettings):\n{}", fields.concat())
+    };
+    let direct: Vec<_> = (0..20)
+        .map(|n| format!("os.environ['MUST_{n}']\n"))
+        .collect();
+    let direct = direct.concat();
+    for (code, expected) in [
+        (class(10), 10),
+        (class(11), 0),
+        (format!("import os\n{direct}"), 20),
+        (format!("import os\n{direct}{}", class(11)), 20),
+    ] {
+        let tree = Tree::new(&[("a.py", &code)]);
+        assert_eq!(tree.certain(&[]).len(), expected, "{code}");
+    }
+}
+
+#[test]
 fn what_only_looks_like_a_variable_is_left_alone() {
     let helper = "import os\ndef maybe(name, default=None):\n    if name in os.environ:\n        return os.environ[name]\n    return default\nmaybe('API_KEY')\n";
+    let library = "import environ\nenv = environ.FileAwareEnv(API_KEY=(str, ''))\nenv('API_KEY')\n";
+    let dictionary =
+        "def a(env):\n    if not env.get('API_KEY'):\n        raise ValueError('no key')\n";
     let nested =
         "const types = z.object({ DATE: z.object({}), URL: z.object({}), USER: z.object({}) })\n";
     let list = "mapfile -d '' FILES < <(find .)\nrun \"${FILES[@]}\"\n";
     let power = "jobs:\n  a:\n    steps:\n      - run: |\n          $env:A\n          if ($LASTEXITCODE -ne 0) { exit }\n";
     for (path, content) in [
         ("a.py", helper),
+        ("a.py", library),
+        ("a.py", dictionary),
         ("a.ts", nested),
         ("a.sh", list),
         (".github/workflows/a.yml", power),

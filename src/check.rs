@@ -45,6 +45,9 @@ pub struct Finding {
     pub is_optional: bool,
     /// Whether only scripts and workflows use it.
     pub(crate) is_for_scripts: bool,
+    /// The file that needs it only through something of a library or of the
+    /// project.
+    inferred_in: Option<String>,
 }
 
 impl Display for Assumption {
@@ -120,6 +123,7 @@ pub fn check(project: &Project, rules: &Rules) -> Report {
         checker.use_of(name, variable, &mut report);
         checker.definitions_of(name, variable, &mut report);
     }
+    doubt_many(&mut report.findings);
     let is_wanted =
         |finding: &Finding| rules.only.is_empty() || rules.only.contains(&finding.problem);
     report.findings.retain(is_wanted);
@@ -299,6 +303,7 @@ impl Checker<'_> {
                 },
                 is_optional,
                 is_for_scripts: away.iter().all(|found| found.by == By::Script),
+                inferred_in: inferred_in(&away),
             });
         }
         let has_origin = |origins: &[Origin]| {
@@ -340,6 +345,7 @@ impl Checker<'_> {
                 similar: None,
                 is_optional,
                 is_for_scripts: false,
+                inferred_in: inferred_in(&uses),
             });
         }
         findings
@@ -408,6 +414,7 @@ impl Checker<'_> {
                 similar: None,
                 is_optional: false,
                 is_for_scripts: false,
+                inferred_in: None,
             });
         }
         let mut blocks: BTreeMap<(&str, usize), Vec<&Defined>> = BTreeMap::new();
@@ -432,6 +439,7 @@ impl Checker<'_> {
                 similar: None,
                 is_optional: false,
                 is_for_scripts: false,
+                inferred_in: None,
             });
         }
     }
@@ -450,6 +458,31 @@ impl Checker<'_> {
             .filter(|(distance, _)| *distance <= most)
             .min()
             .map(|(_, other)| (*other).to_owned())
+    }
+}
+
+/// The file of the first use, when every use that fails is inferred.
+fn inferred_in(uses: &[&Use]) -> Option<String> {
+    let mut failing = uses.iter().filter(|found| found.need >= Need::Strict);
+    let first = uses.first()?;
+    failing
+        .all(|found| found.is_inferred)
+        .then(|| first.place.path.clone())
+}
+
+/// A program that runs does not miss this many variables in one file. Rather, a
+/// class or a function in it was not understood, so none of them is certain.
+fn doubt_many(findings: &mut [Finding]) {
+    const MANY: usize = 10;
+    let mut counts: HashMap<String, usize> = HashMap::new();
+    let certain = findings.iter().filter(|finding| finding.is_certain);
+    for path in certain.filter_map(|finding| finding.inferred_in.clone()) {
+        *counts.entry(path).or_default() += 1;
+    }
+    for finding in findings {
+        let path = finding.inferred_in.as_ref();
+        finding.is_certain &=
+            path.is_none_or(|path| counts.get(path).is_none_or(|count| *count <= MANY));
     }
 }
 

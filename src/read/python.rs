@@ -245,7 +245,7 @@ fn settings(tokens: &Tokens<'_>, index: usize, has_library: bool, facts: &mut Fa
     }
     if tokens.text(index + 1) == "=" {
         let open = (index + 2..index + 6).find(|at| tokens.text(*at) == "(");
-        if let Some(open) = open.filter(|open| tokens.text(open - 1) == "Env") {
+        if let Some(open) = open.filter(|open| tokens.text(open - 1).ends_with("Env")) {
             for (from, _) in tokens.arguments(open) {
                 let name = tokens.text(from);
                 if tokens.text(from + 1) == "=" && is_loud_name(name) {
@@ -260,7 +260,8 @@ fn settings(tokens: &Tokens<'_>, index: usize, has_library: bool, facts: &mut Fa
     } else {
         index + 1
     };
-    if tokens.text(open) != "(" {
+    // `env.get("NAME")` is a method of a dictionary, and of no library.
+    if tokens.text(open) != "(" || tokens.text(open - 1) == "get" {
         return;
     }
     let (Some(name), Some(close)) = (tokens.literal(open + 1), tokens.partner(open)) else {
@@ -277,6 +278,7 @@ fn settings(tokens: &Tokens<'_>, index: usize, has_library: bool, facts: &mut Fa
     let need = if has_default {
         Need::Optional
     } else if has_library {
+        facts.inferred.insert(name.to_owned());
         Need::Strict
     } else {
         tokens.need(index, close + 1)

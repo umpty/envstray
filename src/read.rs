@@ -8,6 +8,8 @@ mod ruby;
 mod rust;
 mod tokens;
 
+use std::collections::HashSet;
+
 use crate::lexer::{Language, split};
 use crate::source::Source;
 pub(crate) use javascript::html_names;
@@ -94,6 +96,9 @@ pub struct Facts {
     /// Reads in a step of a workflow of what only other steps are given.
     pub out_of_reach: Vec<Read>,
     pub sets: Vec<Set>,
+    /// Names that are only read through a library, a class or a function of the
+    /// project, as far as this program understands it.
+    pub(crate) inferred: HashSet<String>,
     /// Lines that read a variable whose name is only known when the code runs.
     pub computed: Vec<u32>,
     /// The first and the last line of each test inside a file with other code.

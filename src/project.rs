@@ -33,6 +33,9 @@ pub struct Use {
     /// Whether the place gets nothing of what the same file defines, as a step of
     /// a workflow gets nothing of another step.
     pub(crate) is_apart: bool,
+    /// Whether the place only reads it through something of a library or of the
+    /// project.
+    pub(crate) is_inferred: bool,
 }
 
 /// What kind of file uses a variable.
@@ -284,12 +287,14 @@ impl Project {
             file.facts.reads.iter().cloned().partition(is_in_test);
         for (reads, by) in [(others, by), (tests, By::Aside)] {
             for read in needs_per_file(&reads) {
+                let is_inferred = file.facts.inferred.contains(&read.name);
                 let variable = self.variables.entry(read.name).or_default();
                 variable.uses.push(Use {
                     place: place(read.line),
                     need: read.need,
                     by,
                     is_apart: false,
+                    is_inferred,
                 });
             }
         }
@@ -300,6 +305,7 @@ impl Project {
                 need: Need::Plain,
                 by: By::Script,
                 is_apart: true,
+                is_inferred: false,
             });
         }
         doubtful.extend(file.facts.in_values.iter().map(|read| {
@@ -308,6 +314,7 @@ impl Project {
                 need: read.need,
                 by,
                 is_apart: false,
+                is_inferred: false,
             };
             Doubtful::Used(read.name.clone(), used)
         }));
@@ -888,6 +895,7 @@ fn resolve_helpers(files: &mut [FileFacts]) {
                     read.need = Need::Optional;
                 } else if call.is_sure_to_run && read.need > Need::Optional {
                     read.need = read.need.max(helper.need.unwrap_or(Need::Plain));
+                    file.facts.inferred.insert(read.name.clone());
                 }
                 file.facts.reads.push(read);
             }
@@ -1085,7 +1093,9 @@ fn resolve_classes(files: &mut [FileFacts], prefixes: &mut BTreeSet<String>) {
         }
     }
     for (index, read) in reads {
-        files[index].facts.reads.push(read);
+        let facts = &mut files[index].facts;
+        facts.inferred.insert(read.name.clone());
+        facts.reads.push(read);
     }
 }
 

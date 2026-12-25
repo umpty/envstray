@@ -413,6 +413,31 @@ impl<'a> Reader<'a> {
                 .all(|(from, _)| self.key(*from).is_some() || self.tokens.text(*from) == ".")
     }
 
+    /// Whether the type at `at` is one of a library, so that everything about it
+    /// is here to see.
+    fn is_known_type(&self, at: usize) -> bool {
+        matches!(
+            self.tokens.text(at),
+            "z" | "zod"
+                | "str"
+                | "bool"
+                | "num"
+                | "url"
+                | "email"
+                | "host"
+                | "port"
+                | "json"
+                | "Joi"
+                | "joi"
+                | "yup"
+                | "v"
+                | "t"
+                | "Schema"
+                | "S"
+                | "Type"
+        )
+    }
+
     /// Whether a value in the object is an object again, which no variable is.
     fn has_objects(&self, open: usize) -> bool {
         let mut arguments = self.tokens.arguments(open).into_iter();
@@ -437,7 +462,8 @@ impl<'a> Reader<'a> {
                 || to == from + 3 && self.is_optional_type(self.tokens.text(from + 2));
             let need = if is_optional {
                 Need::Optional
-            } else if self.has_schema {
+            } else if self.has_schema && self.is_known_type(from + 2) {
+                facts.inferred.insert(name.to_owned());
                 Need::Strict
             } else {
                 Need::Plain
