@@ -102,7 +102,17 @@ switch (process.env.KEY) { default: connect(); }
 
 const isOn = parseBoolean(process.env.KEY);
 
+const limit = positive(process.env.KEY, DEFAULT_LIMIT);
+
+const port = Number.parseInt(process.env.KEY, 10) || 3000;
+
+const flag = (value) => z.string().default(value);
+const env = z.object({ KEY: flag("1") }).parse(process.env);
+
 const { KEY = "none" } = process.env;
+
+const { KEY } = process.env;
+if (KEY) connect(KEY);
 
 const key = process.env.KEY;
 if (key) connect(key);
@@ -413,7 +423,7 @@ println!("cargo:rustc-env=KEY={value}");
 
 ## PHP
 
-Files ending in `.php`, `.phtml` and `.inc`, Blade templates, and scripts that start with `#!` and run in PHP. In the configuration of Symfony, `%env(KEY)%` and `%env(int:KEY)%`. In a Blade template, the code between `{{` and `}}`, `{!!` and `!!}`, and `@php` and `@endphp`.
+Files ending in `.php`, `.phtml` and `.inc`, Blade templates, and scripts that start with `#!` and run in PHP. In the configuration of Symfony, `%env(KEY)%` and `%env(int:KEY)%`. In a Blade template, the code between `{{` and `}}`, `{!!` and `!!}`, `@php` and `@endphp`, and after `@if`, `@elseif` and `@unless`.
 
 Needed:
 
@@ -448,6 +458,8 @@ With a fallback:
 <?php if (isset($_ENV['KEY'])) { connect($_ENV['KEY']); }
 
 <?php if ($key = getenv('KEY')) { connect($key); }
+
+<?php if (getenv('OTHER')) { } elseif (getenv('KEY')) { connect(getenv('KEY')); }
 
 <?php connect($_SERVER['KEY']);
 ```
@@ -502,6 +514,8 @@ connect(ENV["KEY"].presence)
 connect if ENV.key?("KEY")
 
 connect(key) if (key = ENV["KEY"]).present?
+
+is_on = %w[yes true].include?(ENV["KEY"])
 
 ENV.values_at("KEY", "OTHER")
 ```

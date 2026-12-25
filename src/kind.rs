@@ -231,8 +231,6 @@ pub(crate) fn is_aside(path: &str) -> bool {
                     | "fixtures"
                     | "cypress"
                     | "playwright"
-                    | "examples"
-                    | "example"
                     | "samples"
                     | "benches"
                     | "benchmarks"
@@ -240,6 +238,7 @@ pub(crate) fn is_aside(path: &str) -> bool {
                     | "doc"
                     | "behat"
             ) || directory.starts_with("__")
+                || directory.starts_with("example")
                 || directory.ends_with("-tests")
                 || directory.ends_with("_tests")
                 || directory.ends_with("-e2e")
@@ -355,6 +354,7 @@ mod tests {
     #[test]
     fn tells_tests_from_the_program() {
         for path in [
+            "example_configs/a.env",
             "src/a.test.ts",
             "x/__tests__/a.js",
             "a_test.go",

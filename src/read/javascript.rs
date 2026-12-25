@@ -241,10 +241,13 @@ impl<'a> Reader<'a> {
                 continue;
             };
             let has_default = (from..to).any(|at| tokens.text(at) == "=");
+            // `{ A: b }` calls it `b`.
+            let given = tokens.word(to - 1).unwrap_or(name);
             let need = if has_default {
                 Need::Optional
             } else {
-                Need::Plain
+                let end = tokens.partner(open).unwrap_or(to);
+                tokens.need_of_name(given, end).unwrap_or(Need::Plain)
             };
             tokens.add_read(facts, name, from, need);
         }
@@ -412,6 +415,7 @@ impl<'a> Reader<'a> {
             };
             let is_optional = is_one_of_many
                 || self.allows_nothing(from + 2, to)
+                || self.is_own_type_with_default(from + 2, to)
                 || to == from + 3 && self.is_optional_type(self.tokens.text(from + 2));
             let need = if is_optional {
                 Need::Optional
@@ -497,9 +501,26 @@ impl<'a> Reader<'a> {
             matches!(
                 text,
                 "optional" | "default" | "nullish" | "catch" | "devDefault" | "prefault"
-            ) || text.contains("Default")
-                || text.contains("Optional")
+            ) || ["default", "optional"].iter().any(|part| {
+                let is_part = text.len() > part.len();
+                is_part && text.to_ascii_lowercase().contains(part)
+            })
         })
+    }
+
+    /// Whether the type is made by a function of the project that is given a
+    /// text or a number, as in `flag("false")`.
+    fn is_own_type_with_default(&self, from: usize, to: usize) -> bool {
+        const KNOWN: [&str; 10] = [
+            "str", "bool", "num", "url", "email", "host", "port", "json", "string", "number",
+        ];
+        let tokens = self.tokens;
+        let is_call = tokens.text(from + 1) == "(" && tokens.partner(from + 1) == Some(to - 1);
+        let name = tokens.text(from);
+        is_call
+            && !KNOWN.contains(&name)
+            && (to == from + 4 && tokens.text(from + 2) != "{"
+                || to == from + 3 && self.is_optional_type(name))
     }
 
     /// Whether `name` stands for a type of this file that needs no value.

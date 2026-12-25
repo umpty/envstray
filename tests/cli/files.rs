@@ -33,6 +33,11 @@ fn code_between_marks_is_read() {
             "it's {{ env('A_KEY') }} env('B_KEY')",
             "A_KEY",
         ),
+        (
+            "a.blade.php",
+            "<p>it's</p>\n@if(env('A_KEY') !== '')\nenv('B_KEY')",
+            "A_KEY",
+        ),
         ("a.blade.php", "@php $a = env('A_KEY'); @endphp", "A_KEY"),
         (
             "services.php",

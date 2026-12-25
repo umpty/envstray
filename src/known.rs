@@ -152,6 +152,8 @@ const PROVIDED_PREFIXES: &[&str] = &[
     "CIRCLE",
     "TRAVIS",
     "NEXTEST",
+    "BASHBREW_",
+    "HATCHBOX_",
     "PYTEST_",
     "DOCKER_METADATA_",
     "AGENT_",

@@ -47,6 +47,8 @@ fn repeated_openings_take_linear_time() {
                 "<?php <<<A ",
                 "<?php ",
                 "{{",
+                "{{}}",
+                "@if\n",
                 "\"{$",
                 "\"$a[",
                 "<?php env(",

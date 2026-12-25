@@ -196,29 +196,36 @@ impl FileFacts {
 
 /// Where the code is in a file that is mostly text.
 pub(crate) fn code_regions(language: Language, text: &str) -> Vec<(usize, usize)> {
-    let marks: &[(&str, &str)] = if language == Language::Php {
+    // What announces code, how much of that is not code yet, and what ends it.
+    let marks: &[(&str, usize, &str)] = if language == Language::Php {
         &[
-            ("<?php", "?>"),
-            ("<?=", "?>"),
-            ("{{", "}}"),
-            ("{!!", "!!}"),
-            ("@php", "@endphp"),
+            ("<?php", 5, "?>"),
+            ("<?=", 3, "?>"),
+            ("{{", 2, "}}"),
+            ("{!!", 3, "!!}"),
+            ("@php", 4, "@endphp"),
+            ("@if", 1, "\n"),
+            ("@elseif", 1, "\n"),
+            ("@unless", 1, "\n"),
         ]
     } else {
-        &[("<%", "%>")]
+        &[("<%", 2, "%>")]
     };
+    let find = |from: usize, what: &str| {
+        let found = memchr::memmem::find(&text.as_bytes()[from..], what.as_bytes());
+        found.map(|found| from + found)
+    };
+    let mut next: Vec<Option<usize>> = marks.iter().map(|(open, ..)| find(0, open)).collect();
     let mut regions = Vec::new();
-    let mut at = 0;
-    while let Some((start, close)) = marks
+    while let Some((at, which)) = next
         .iter()
-        .filter_map(|(open, close)| {
-            let found = memchr::memmem::find(&text.as_bytes()[at..], open.as_bytes())?;
-            Some((at + found + open.len(), *close))
-        })
-        .min_by_key(|(start, _)| *start)
+        .enumerate()
+        .filter_map(|(which, at)| at.map(|at| (at, which)))
+        .min()
     {
-        let end = memchr::memmem::find(&text.as_bytes()[start..], close.as_bytes())
-            .map_or(text.len(), |length| start + length);
+        let (_, skipped, close) = marks[which];
+        let start = at + skipped;
+        let end = find(start, close).unwrap_or(text.len());
         // `<%# comment %>`, and a comment of the file around it.
         let line = memchr::memrchr(b'\n', &text.as_bytes()[..start]).map_or(0, |at| at + 1);
         let is_comment = text[start..].starts_with('#')
@@ -226,7 +233,12 @@ pub(crate) fn code_regions(language: Language, text: &str) -> Vec<(usize, usize)
         if !is_comment {
             regions.push((start, end));
         }
-        at = (end + close.len()).min(text.len());
+        let after = (end + close.len()).min(text.len());
+        for (at, (open, ..)) in next.iter_mut().zip(marks) {
+            if at.is_some_and(|at| at < after) {
+                *at = find(after, open);
+            }
+        }
     }
     regions
 }

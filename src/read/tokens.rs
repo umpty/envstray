@@ -356,6 +356,9 @@ impl<'a> Tokens<'a> {
             {
                 end = close;
             }
+            if !is_tested && self.has_other_argument(start, end) {
+                is_tested = true;
+            }
             if is_tested || start == 0 || self.text(start - 1) != "(" || self.text(end) != ")" {
                 break;
             }
@@ -365,7 +368,7 @@ impl<'a> Tokens<'a> {
             is_tested = match word {
                 Some(
                     "isset" | "empty" | "Boolean" | "bool" | "defined" | "strlen" | "len" | "if"
-                    | "elif" | "elsif" | "unless" | "while" | "switch",
+                    | "elif" | "elsif" | "elseif" | "unless" | "while" | "switch",
                 ) => true,
                 // `parseLimit(value)` and `is_true(value)` handle any value.
                 Some(word) if handles_nothing(word) => true,
@@ -378,6 +381,37 @@ impl<'a> Tokens<'a> {
         }
         let need = is_tested.then(|| self.guard(start, end).unwrap_or(Need::Optional));
         (need, start, end)
+    }
+
+    /// Whether the value goes into a call together with a default, or into one
+    /// whose result has one: `limit(value, DEFAULT)`, `parseInt(value, 10) || 1`.
+    fn has_other_argument(&self, start: usize, end: usize) -> bool {
+        let Some(open) = start.checked_sub(1).filter(|open| self.text(*open) == "(") else {
+            return false;
+        };
+        // `list.include?(value)` works for any value.
+        let mut function = open.wrapping_sub(1);
+        if self.text(function) == "?" {
+            function = function.wrapping_sub(1);
+        }
+        if matches!(
+            self.text(function),
+            "include" | "includes" | "contains" | "Contains" | "in_array" | "EqualFold"
+        ) {
+            return true;
+        }
+        if self.text(end) != "," {
+            return false;
+        }
+        let close = self.partner(open).unwrap_or(end);
+        let has_default = (end..close.min(end + CLOSE_BY)).any(|at| {
+            let text = self.text(at).to_ascii_lowercase();
+            text.contains("default") || text.contains("fallback")
+        });
+        has_default
+            || ["||", "??"]
+                .iter()
+                .any(|operator| self.is_operator(close + 1, operator))
     }
 
     fn has_word_operators(&self) -> bool {
@@ -401,6 +435,7 @@ impl<'a> Tokens<'a> {
         let after = ["??", "||", "&&", "==", "!=", "?", "=~", "&."];
         if after.iter().any(|operator| self.is_operator(end, operator))
             || self.has_word_operators() && self.is_word_operator(end)
+            || self.language == Language::Php && matches!(self.text(end), "and" | "or")
         {
             return true;
         }
@@ -439,7 +474,12 @@ impl<'a> Tokens<'a> {
                 let is_end = self.text(*at) == ";" && self.language != Language::Go;
                 !is_end && !matches!(self.text(*at), "{" | "}")
             })
-            .find(|at| matches!(self.text(*at), "if" | "unless" | "elif" | "elsif"))?;
+            .find(|at| {
+                matches!(
+                    self.text(*at),
+                    "if" | "unless" | "elif" | "elsif" | "elseif"
+                )
+            })?;
         let is_unless = self.text(condition) == "unless";
         if !is_unless && !self.is_absence_test(start, end) {
             return None;
@@ -547,13 +587,18 @@ impl<'a> Tokens<'a> {
                 return Some(Need::Optional);
             }
         }
+        self.need_of_name(name, end)
+    }
+
+    /// What the first test of `name` after `from` says about it.
+    pub(super) fn need_of_name(&self, name: &str, from: usize) -> Option<Need> {
         // A constant of the file can be tested anywhere, a local name nearby.
         let far = if is_loud_name(name) {
             self.len()
         } else {
-            self.len().min(end + FUNCTION)
+            self.len().min(from + FUNCTION)
         };
-        for at in end..far {
+        for at in from..far {
             if self.word(at) != Some(name) || at > 0 && self.text(at - 1) == "." {
                 continue;
             }
