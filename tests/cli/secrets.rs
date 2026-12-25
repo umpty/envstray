@@ -293,6 +293,27 @@ fn a_dollar_sign_in_a_password_of_compose_makes_no_name() {
 }
 
 #[test]
+fn a_second_copy_of_a_password_is_no_witness() {
+    let compose = "services:\n  a:\n    command: run --pw tr$CORRECTHORSE\n";
+    let script = "run --pw \"tr$CORRECTHORSE\"\n";
+    for (path, env) in [
+        ("a.sh", "B_NAME=\n"),
+        ("test/a.sh", "B_NAME=\n"),
+        ("a.sh", "B_NAME=x\\\nCORRECTHORSE=\n"),
+    ] {
+        let tree = Tree::new(&[
+            (".env.example", "A_NAME=\n"),
+            ("compose.yaml", compose),
+            ("deploy/.env.production", env),
+            (path, script),
+        ]);
+        every_output(&tree);
+        let example = tree.read(".env.example");
+        assert!(!example.contains("CORRECT"), "{path} {env}\n{example}");
+    }
+}
+
+#[test]
 fn a_name_that_stands_alone_in_compose_is_shown() {
     for value in [
         "$IMAGE_TAG",
