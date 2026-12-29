@@ -1,6 +1,6 @@
 # What is recognized
 
-Every example on this page is run by the tests, in a file of its own. In each of them the variable is called `KEY`, or `APP_KEY` when a prefix is involved.
+In each example the variable is called `KEY`, or `APP_KEY` when a prefix is involved.
 
 A use counts as one of two kinds:
 
